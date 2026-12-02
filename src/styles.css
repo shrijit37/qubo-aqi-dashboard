@@ -216,6 +216,8 @@ h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; }
 .chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--good); }
 footer, .site-footer, .dashboard-footer, .page-footer { text-align: center; color: var(--faint); font-size: 11.5px; margin-top: 26px; }
 .dashboard-footer b, .page-footer a { color: var(--accent); }
+.build-identity { display: block; margin-top: 5px; color: var(--faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.build-identity a { color: var(--accent); font-weight: 700; letter-spacing: .04em; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* Login + launch splash */
@@ -478,7 +480,7 @@ td.num { font-variant-numeric: tabular-nums; font-weight: 650; color: #fff; }
   .brand .sub { display: none; }
   .live { padding: 7px 10px; font-size: 11.5px; gap: 7px; }
   .avatar { width: 36px; height: 36px; }
-  .site-footer { display: none; }
+  .site-footer { display: block; margin-top: 22px; padding-bottom: 4px; }
   .hero-stage { padding: 0 6px 22px; }
   .hero-stage__head { flex-direction: column; gap: 8px; }
   .hero-stage__note { font-size: 12.5px; margin-bottom: 18px; }

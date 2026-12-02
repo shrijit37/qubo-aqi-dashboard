@@ -53,12 +53,15 @@ const appCommit = process.env.APP_COMMIT || process.env.GITHUB_SHA || process.en
   }
 })()
 
+const buildBranch = process.env.COOLIFY_BRANCH || process.env.GITHUB_REF_NAME || ''
+// Coolify exposes COOLIFY_BRANCH during builds; the staging app tracks this
+// branch. An explicit APP_ENV always wins for other deployment setups.
+const appEnv = process.env.APP_ENV || (buildBranch === 'pwa-hardening' ? 'staging' : 'production')
+
 export default defineConfig({
   define: {
     __APP_COMMIT__: JSON.stringify(appCommit),
-    // Staging builds opt in with APP_ENV=staging; production must never claim
-    // to be a staging build just because it shares this branch's code.
-    __APP_ENV__: JSON.stringify(process.env.APP_ENV || 'production'),
+    __APP_ENV__: JSON.stringify(appEnv),
   },
   plugins: [react(), pwaServiceWorker()],
   base: '/',

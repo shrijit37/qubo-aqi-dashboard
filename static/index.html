@@ -130,9 +130,15 @@ function statusText(s) {
   return 'Connecting…';
 }
 
+let lastView = { latest: null, summary: null };
+
 function renderSnapshot(data) {
-  const s = data.status || {};
-  const latest = data.latest || null;
+  // Live messages wrap the state in `status`; snapshots carry it at top level.
+  // Accept both, and keep the last good values so a partial update can't blank the UI.
+  const s = (data.status && typeof data.status === 'object') ? data.status : data;
+  const latest = data.latest || s.latest || lastView.latest;
+  const sum = data.summary_24h || s.summary_24h || lastView.summary;
+  lastView = { latest, summary: sum };
   const live = s.mqtt === 'connected' && s.subscribed;
   el('dot').className = 'dot ' + (live ? 'on' : (s.mqtt === 'reconnecting' ? '' : 'off'));
   el('liveText').textContent = statusText(s);
@@ -149,7 +155,6 @@ function renderSnapshot(data) {
     ? new Date(latest.recorded_at).toLocaleString() + ' · source: ' + (latest.source || 'mqtt')
     : 'no readings yet';
 
-  const sum = data.summary_24h || {};
   el('avg').textContent = sum.avg_pm25 == null ? '—' : sum.avg_pm25;
   el('min').textContent = sum.min_pm25 == null ? '—' : sum.min_pm25;
   el('max').textContent = sum.max_pm25 == null ? '—' : sum.max_pm25;
@@ -235,7 +240,7 @@ function connect() {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === 'reading' || msg.type === 'state') {
-      renderSnapshot(msg);
+      renderSnapshot(msg.status || msg);
       if (msg.data) {
         const idx = history.findIndex(r => r.minute === msg.data.minute);
         if (idx >= 0) history[idx] = msg.data; else history.push(msg.data);

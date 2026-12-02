@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getHistoryFull, getInsights, getLatest, getOutdoor } from '../lib/api'
-import { category, dateTimeLabel, fmtNum, heatColor, localHour, timeLabel } from '../lib/format'
+import { ageLabel, category, dateTimeLabel, fmtNum, heatColor, localHour, timeLabel } from '../lib/format'
 import { readCachedValue, writeCache } from '../lib/cache'
 import { useLive } from '../hooks/useLive'
+import { useNow } from '../hooks/useNow'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import LineChart from '../components/LineChart'
 import LocationModal from '../components/LocationModal'
@@ -20,8 +21,13 @@ const Icon = ({ children }) => (
 )
 
 export default function Insights() {
-  const { latest: liveLatest, location: livePlace, outdoorCurrent: liveOutdoor, outdoorPulse, subscribe } = useLive()
+  const {
+    latest: liveLatest, location: livePlace, outdoorCurrent: liveOutdoor,
+    outdoorPulse, connection, lastUpdated, subscribe,
+  } = useLive()
   const online = useOnlineStatus()
+  const now = useNow()
+  const cached = connection !== 'live'
   const [insights, setInsights] = useState({})
   const [outdoor, setOutdoor] = useState(null)
   const [indoorRows, setIndoorRows] = useState([])
@@ -250,6 +256,11 @@ export default function Insights() {
         <div>
           <h2>Insights</h2>
           <div className="sub">Everything your purifier has recorded, compared with the air outside.</div>
+          {cached && (
+            <span className="cached-badge" title="Saved readings; the next successful connection refreshes them automatically.">
+              Cached · not live{lastUpdated ? ` · ${ageLabel(lastUpdated, now)}` : ''}
+            </span>
+          )}
         </div>
         <div className="head-actions">
           <a

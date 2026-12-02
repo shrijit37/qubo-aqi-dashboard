@@ -37,8 +37,17 @@ body {
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
   -webkit-touch-callout: none;
+  /* An installed dashboard is an app surface, not a document: readings,
+     charts and labels must not get iOS selection handles or copy menus. */
+  -webkit-user-select: none;
+  user-select: none;
   overscroll-behavior-y: none;
   overflow-x: hidden;
+}
+/* Explicitly keep normal text editing in every form control. */
+input, textarea, select, [contenteditable=""], [contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
 }
 #root { min-height: 100%; }
 a { color: inherit; text-decoration: none; }
@@ -151,7 +160,7 @@ h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; }
   border-radius: 8px; padding: 5px 10px; font-size: 11.5px; font-weight: 700;
 }
 .update-toast {
-  position: fixed; left: 50%; bottom: calc(82px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   z-index: 60; width: min(520px, calc(100vw - 24px)); display: flex; align-items: center; gap: 14px;
   padding: 13px 14px; border-radius: 15px; border: 1px solid #0ea5e966;
   background: #0d1a30f5; box-shadow: 0 22px 60px #000c; backdrop-filter: blur(18px);
@@ -168,21 +177,13 @@ h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; }
 .update-later { border: 1px solid var(--line); background: transparent; color: var(--muted); }
 .update-now { border: 1px solid #0ea5e9; background: #0ea5e9; color: #04121f; }
 
-/* Bottom tab bar (installed app / mobile) */
-.tabbar {
-  display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
-  padding: 6px max(10px, env(safe-area-inset-left)) calc(6px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-right));
-  background: #0a1324e8; border-top: 1px solid var(--line);
-  box-shadow: 0 -16px 40px #0007; backdrop-filter: blur(20px);
+/* Cached-data marker: readings are still available, but they are not live. */
+.cached-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border-radius: 999px; border: 1px solid #f59e0b66;
+  background: #2a1e0c; color: #fde68a; font-size: 10.5px; font-weight: 700;
+  letter-spacing: .04em; text-transform: uppercase;
 }
-.tabbar a {
-  flex: 1; min-height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 3px; border-radius: 12px; color: var(--faint); font-size: 10.5px; font-weight: 700;
-  letter-spacing: .02em; transition: color .15s, background .15s;
-}
-.tabbar a svg { width: 22px; height: 22px; }
-.tabbar a.active { color: #fff; background: #1a2a4a99; }
-.tabbar a.active svg { color: var(--accent); }
 
 /* Shared pieces */
 .card {
@@ -457,16 +458,17 @@ td.num { font-variant-numeric: tabular-nums; font-weight: 650; color: #fff; }
 
 @media (max-width: 760px) {
   .wrap {
-    padding: 18px 16px calc(88px + env(safe-area-inset-bottom));
+    padding: 18px 16px calc(28px + env(safe-area-inset-bottom));
     padding-top: max(18px, env(safe-area-inset-top));
     padding-left: max(16px, env(safe-area-inset-left));
     padding-right: max(16px, env(safe-area-inset-right));
   }
   .is-standalone .wrap { padding-top: max(12px, env(safe-area-inset-top)); }
-  .topbar { align-items: center; margin-bottom: 18px; gap: 10px; flex-wrap: nowrap; }
-  .topbar-right { gap: 8px; flex-wrap: nowrap; margin-left: auto; }
-  .nav-desktop { display: none; }
-  .tabbar { display: flex; }
+  /* Keep the deployed Dashboard/Insights top navigation on phones too. */
+  .topbar { align-items: flex-start; margin-bottom: 18px; gap: 10px; flex-wrap: wrap; }
+  .topbar-right { gap: 8px; width: 100%; justify-content: flex-end; flex-wrap: wrap; margin-left: auto; }
+  .nav { order: 3; width: 100%; justify-content: space-between; }
+  .nav a { flex: 1; text-align: center; }
   .brand { gap: 10px; }
   .brand .mark { width: 38px; height: 38px; border-radius: 12px; }
   .brand .mark svg { width: 19px; height: 19px; }

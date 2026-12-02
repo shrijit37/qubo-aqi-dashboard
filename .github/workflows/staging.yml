@@ -1,9 +1,11 @@
 name: Deploy staging
 
+# Only the designated staging branch may repoint the shared staging app.
+# Feature-branch pushes must never replace what is running on staging.
 on:
   push:
     branches:
-      - '**'
+      - staging
   workflow_dispatch:
 
 concurrency:
@@ -17,8 +19,11 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Point Coolify staging at ${{ github.ref_name }}
+      # Even a manual dispatch is pinned to the staging branch, so a feature
+      # branch cannot accidentally become the staging deployment.
+      - name: Point Coolify staging at the staging branch
         env:
+          STAGING_BRANCH: staging
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
           COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
@@ -28,7 +33,7 @@ jobs:
             echo "::error::COOLIFY_TOKEN and COOLIFY_APP_UUID repository secrets are required."
             exit 1
           fi
-          payload="$(jq -n --arg branch "${GITHUB_REF_NAME}" '{git_branch: $branch}')"
+          payload="$(jq -n --arg branch "${STAGING_BRANCH}" '{git_branch: $branch}')"
           curl -fsS -X PATCH \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
             -H "Content-Type: application/json" \
@@ -45,4 +50,4 @@ jobs:
           curl -fsS -X POST \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
             "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true"
-          echo "::notice::Staging deploy queued for ${GITHUB_REF_NAME} (${GITHUB_SHA})."
+          echo "::notice::Staging deploy queued from the staging branch (${GITHUB_SHA})."

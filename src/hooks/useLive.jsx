@@ -5,6 +5,14 @@ import { readCachedValue, writeCache } from '../lib/cache'
 const LiveContext = createContext(null)
 const SNAPSHOT_KEY = 'snapshot'
 
+/** Timestamp of the actual reading in a payload, for honest "cached" ages. */
+function readingTime(data) {
+  const recorded = data?.latest?.recorded_at || data?.data?.recorded_at
+  if (!recorded) return null
+  const ms = new Date(recorded).getTime()
+  return Number.isFinite(ms) ? ms : null
+}
+
 /** One shared EventSource for the whole app, with a cached snapshot for offline starts. */
 export function LiveProvider({ children }) {
   const cached = useRef(readCachedValue(SNAPSHOT_KEY))
@@ -17,7 +25,9 @@ export function LiveProvider({ children }) {
   const [connection, setConnection] = useState(
     () => (typeof navigator !== 'undefined' && navigator.onLine ? 'connecting' : 'offline'),
   )
-  const [lastUpdated, setLastUpdated] = useState(cached.current?.savedAt || null)
+  const [lastUpdated, setLastUpdated] = useState(
+    cached.current?.readingAt || cached.current?.savedAt || null,
+  )
   const [reconnectKey, setReconnectKey] = useState(0)
   const listeners = useRef(new Set())
   const snapshot = useRef({ ...(cached.current || {}) })
@@ -25,11 +35,18 @@ export function LiveProvider({ children }) {
   // never repopulate the offline cache that sign-out just cleared.
   const active = useRef(true)
 
-  const commit = useCallback((patch) => {
+  const commit = useCallback((patch, readingAt = null) => {
     if (!active.current) return
-    snapshot.current = { ...snapshot.current, ...patch, savedAt: Date.now() }
+    snapshot.current = {
+      ...snapshot.current,
+      ...patch,
+      savedAt: Date.now(),
+      // Keep the last real reading's time across status-only messages so the
+      // offline banner never claims a fresh reading that never arrived.
+      readingAt: readingAt || snapshot.current.readingAt || Date.now(),
+    }
     writeCache(SNAPSHOT_KEY, snapshot.current)
-    setLastUpdated(snapshot.current.savedAt)
+    setLastUpdated(snapshot.current.readingAt)
   }, [])
 
   const absorb = useCallback((data) => {
@@ -59,7 +76,7 @@ export function LiveProvider({ children }) {
     setConnection('live')
     // Keepalive pings and outdoor-only events carry no new reading, so they
     // must not make the offline banner claim the cache is fresher than it is.
-    if (Object.keys(patch).length) commit(patch)
+    if (Object.keys(patch).length) commit(patch, readingTime(data))
     listeners.current.forEach((listener) => {
       try { listener(data) } catch { /* a listener must not break the stream */ }
     })

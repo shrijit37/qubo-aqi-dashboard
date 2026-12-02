@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import AuthGate from './components/AuthGate'
+import InteractionHardening from './components/InteractionHardening'
 import Layout from './components/Layout'
 import PwaUpdate from './components/PwaUpdate'
 import Dashboard from './pages/Dashboard'
@@ -28,6 +29,7 @@ createRoot(document.getElementById('root')).render(
         </AuthGate>
       </AuthProvider>
       <PwaUpdate />
+      <InteractionHardening />
     </BrowserRouter>
   </StrictMode>
 )

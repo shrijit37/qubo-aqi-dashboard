@@ -60,18 +60,34 @@ indoor-vs-outdoor insights.
   stale-while-revalidate, and `/api/*`, `/healthz`, `/sw.js` and authorized
   requests are never cached. Updates wait for a "New version available —
   Reload" prompt and clean old caches on activation.
-- **App-like navigation**: a fixed bottom tab bar with safe-area insets on
-  phones, install/account menu, page transitions, scroll reset, offline banner,
-  cached last readings, and disabled location/export actions while offline.
-  Installed PWAs are detected so the install prompt is not shown again.
+- **Navigation**: the deployed Dashboard / Insights **top navigation** is kept
+  at every width, including installed PWAs on phones. There is no bottom tab bar
+  or navigation redesign in this work. The account/install menu, page
+  transitions, scroll reset, and safe-area insets remain.
+- **Browser-interaction hardening**: ordinary app text (readings, charts,
+  labels) cannot be selected, copied, or long-pressed into a context menu;
+  form fields still support normal selection and editing, and scrolling,
+  keyboard operation and keyboard-initiated context menus are unchanged.
+  Pinch-zoom is disabled where the browser allows it (Android Chrome);
+  **iOS Safari deliberately ignores `user-scalable=no`** for accessibility, so
+  pinch-zoom still works there. That is an accepted trade-off — the hardening
+  is for accidental app-like taps, not for blocking assistive technology.
+- **Offline freshness**: cached readings stay available, but the offline banner,
+  hero badge and Insights header say `Cached · not live` with the age of the
+  last real reading. Ages keep ticking without a network call. A successful
+  reconnect re-fetches `/api/latest`, reopens the SSE stream and clears the
+  stale markers automatically; a network failure never signs the user out.
 
 ## Staging deployment
 
-`stage.aqi.shrijit.tech` is a Coolify application that always tracks the most
-recent commit pushed to **any** branch. `.github/workflows/staging.yml` points
-the staging application at the pushed branch and triggers a deploy; the
-`concurrency` group cancels an older run when a newer commit arrives, so staging
-ends up on the latest push even across branches.
+`stage.aqi.shrijit.tech` is a Coolify application that tracks only the
+designated **`staging`** branch. `.github/workflows/staging.yml` runs on pushes
+to `staging` (and on manual dispatch, which is also pinned to `staging`), points
+the staging application at that branch and triggers a deploy. Feature-branch
+pushes never repoint the shared staging app. The `concurrency` group cancels an
+older run when a newer staging commit arrives. Keep production on its own
+application/database and staging on its own `/data` volume and credentials so
+staging experiments never write into production readings.
 
 Configure the workflow with two repository secrets:
 
@@ -82,6 +98,27 @@ Configure the workflow with two repository secrets:
 
 The workflow can also be run manually from the Actions tab. Staging uses its own
 `/data` volume and database, so it never writes into the production readings.
+
+## Manual verification checklist
+
+These are device/browser checks that cannot be covered by the Python unit tests:
+
+- **Installed Android PWA (Chrome)**: install from `stage.aqi.shrijit.tech`,
+  open standalone, confirm the top Dashboard/Insights navigation is present,
+  that long-pressing a reading or chart shows no selection/copy handles or
+  context menu, that the login/location fields still allow select-all and
+  editing, that scrolling and keyboard navigation still work, and that
+  pinch-zoom does not enlarge the app.
+- **Offline freshness**: with the app open, switch off the network. The banner
+  must read `Offline · cached readings from HH:MM (…) — not live`, the age must
+  increase over time, and the dashboard/Insights must show `Cached · not live`.
+  Cached readings and the chart must still render.
+- **Reconnect**: restore the network. The banner disappears, a fresh reading
+  replaces the cached one, `Updated …` returns, and the session remains signed
+  in. Transient failures and a mistyped password must not clear the cache.
+- **Sign-out**: while offline, sign-out reports a failure instead of pretending
+  to have revoked the cookie; while online, it revokes the session and clears
+  cached readings.
 
 ## Run locally
 

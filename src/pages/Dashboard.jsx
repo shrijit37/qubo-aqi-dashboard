@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getHistory, getLatest } from '../lib/api'
-import { category, dateTimeLabel, timeLabel } from '../lib/format'
+import { ageLabel, category, dateTimeLabel, timeLabel } from '../lib/format'
 import { readCachedValue, writeCache } from '../lib/cache'
 import { useLive } from '../hooks/useLive'
+import { useNow } from '../hooks/useNow'
 import LineChart from '../components/LineChart'
 import StatBento from '../components/StatBento'
 import AqiCrystalBall from '../components/AqiCrystalBall'
@@ -18,7 +19,12 @@ const Icon = ({ children }) => (
 )
 
 export default function Dashboard() {
-  const { status, latest: liveLatest, summary: liveSummary, outdoorCurrent, subscribe } = useLive()
+  const {
+    status, latest: liveLatest, summary: liveSummary, outdoorCurrent,
+    connection, lastUpdated, subscribe,
+  } = useLive()
+  const now = useNow()
+  const cached = connection !== 'live'
   const [history, setHistory] = useState([])
   const [windowHours, setWindowHours] = useState(6)
   const [localLatest, setLocalLatest] = useState(null)
@@ -197,8 +203,13 @@ export default function Dashboard() {
           style={{ background: `radial-gradient(circle, ${cat.color}, transparent 68%)` }}
         />
         <div className="hero-stage__head">
-          <span className="eyebrow">Live indoor air quality</span>
+          <span className="eyebrow">{cached ? 'Indoor air quality' : 'Live indoor air quality'}</span>
           <span className="badge" style={{ color: cat.color, background: cat.bg }}>{cat.label}</span>
+          {cached && (
+            <span className="cached-badge" title="Saved readings; the next successful connection refreshes them automatically.">
+              Cached · not live{lastUpdated ? ` · ${ageLabel(lastUpdated, now)}` : ''}
+            </span>
+          )}
         </div>
         <AqiCrystalBall
           size={0.7}
@@ -209,7 +220,11 @@ export default function Dashboard() {
         <p className="hero-stage__note">{cat.note}</p>
         <div className="hero-stage__scale">
           <div className="scale-head">
-            <span>{latest ? `Updated ${timeLabel(new Date(latest.recorded_at).getTime())}` : 'Waiting for data'}</span>
+            <span>
+              {cached && lastUpdated
+                ? `Cached reading from ${timeLabel(lastUpdated)} · ${ageLabel(lastUpdated, now)}`
+                : latest ? `Updated ${timeLabel(new Date(latest.recorded_at).getTime())}` : 'Waiting for data'}
+            </span>
             <span>Tap the orb for indoor / outdoor</span>
           </div>
           <div className="scale-track"><div className="marker" style={{ left: `${pct}%` }} /></div>
@@ -225,7 +240,9 @@ export default function Dashboard() {
         <div className="chart-head">
           <div>
             <h2 className="chart-title">PM2.5 history</h2>
-            <div className="chart-sub">Saved every minute · hover for details</div>
+            <div className="chart-sub">
+              Saved every minute · hover for details{cached ? ' · showing cached data' : ''}
+            </div>
           </div>
           <div className="tabs">
             {HOURS.map((h) => (

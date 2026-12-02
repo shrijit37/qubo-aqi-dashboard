@@ -25,25 +25,6 @@ function Brand() {
   )
 }
 
-function DashboardIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4 13a8 8 0 0 1 16 0" />
-      <path d="M12 13v6" />
-      <path d="M8.5 19h7" />
-    </svg>
-  )
-}
-
-function InsightsIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M4 19V9m5 10V5m5 14v-7m5 7V8" />
-      <path d="M2 21h20" />
-    </svg>
-  )
-}
-
 export default function Layout({ children }) {
   const { status, latest, connection } = useLive()
   const { user, logout } = useAuth()
@@ -138,7 +119,7 @@ export default function Layout({ children }) {
         <header className="topbar">
           <Brand />
           <div className="topbar-right">
-            <nav className="nav nav-desktop" aria-label="Primary">
+            <nav className="nav" aria-label="Primary">
               <NavLink to="/" end className={({ isActive }) => (isActive ? 'active' : '')}>Dashboard</NavLink>
               <NavLink to="/insights" className={({ isActive }) => (isActive ? 'active' : '')}>Insights</NavLink>
             </nav>
@@ -198,17 +179,6 @@ export default function Layout({ children }) {
           Live over MQTT · stored in SQLite · works offline as an installed app
         </footer>
       </div>
-
-      <nav className="tabbar" aria-label="Primary">
-        <NavLink to="/" end className={({ isActive }) => (isActive ? 'active' : '')}>
-          <DashboardIcon />
-          <span>Dashboard</span>
-        </NavLink>
-        <NavLink to="/insights" className={({ isActive }) => (isActive ? 'active' : '')}>
-          <InsightsIcon />
-          <span>Insights</span>
-        </NavLink>
-      </nav>
     </div>
   )
 }

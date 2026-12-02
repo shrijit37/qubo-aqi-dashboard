@@ -116,6 +116,15 @@ export function dateTimeLabel(ts) {
   })
 }
 
+/** Human age of a cached reading, e.g. "just now", "12 min ago", "3 h ago". */
+export function ageLabel(ts, now = Date.now()) {
+  const elapsed = Math.max(0, Math.floor((now - ts) / 1000))
+  if (elapsed < 60) return 'just now'
+  if (elapsed < 3600) return `${Math.floor(elapsed / 60)} min ago`
+  if (elapsed < 86_400) return `${Math.floor(elapsed / 3600)} h ago`
+  return `${Math.floor(elapsed / 86_400)} d ago`
+}
+
 // Catmull-Rom-ish smoothing, same curve the original dashboard used.
 export function smoothPath(points) {
   if (!points.length) return ''

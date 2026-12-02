@@ -20,7 +20,9 @@ function pwaServiceWorker() {
   return {
     name: 'aqi-service-worker',
     apply: 'build',
-    closeBundle() {
+    // writeBundle runs after Vite has emitted index.html and the hashed assets;
+    // closeBundle can fire before those files exist in newer Vite versions.
+    writeBundle() {
       const dist = resolve('dist')
       const files = walk(dist)
         .map((file) => `/${relative(dist, file).split('\\').join('/')}`)

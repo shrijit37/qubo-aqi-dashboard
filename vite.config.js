@@ -26,12 +26,12 @@ function pwaServiceWorker() {
         .map((file) => `/${relative(dist, file).split('\\').join('/')}`)
         .filter((file) => file !== '/sw.js' && !file.endsWith('.map'))
       const unique = [...new Set(['/', ...files])]
-      const index = readFileSync(join(dist, 'index.html'))
-      const hash = createHash('sha256')
-        .update(index)
-        .update(unique.join('\n'))
-        .digest('hex')
-        .slice(0, 12)
+      const digest = createHash('sha256')
+      for (const url of unique) {
+        const path = url === '/' ? join(dist, 'index.html') : join(dist, url.slice(1))
+        digest.update(url).update(readFileSync(path))
+      }
+      const hash = digest.digest('hex').slice(0, 12)
       const template = readFileSync(join(dist, 'sw.js'), 'utf8')
       const output = template
         .replaceAll('__BUILD_HASH__', hash)

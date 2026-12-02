@@ -42,7 +42,7 @@ jobs:
           COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
         run: |
           set -euo pipefail
-          curl -fsS \
+          curl -fsS -X POST \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
             "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true"
           echo "::notice::Staging deploy queued for ${GITHUB_REF_NAME} (${GITHUB_SHA})."

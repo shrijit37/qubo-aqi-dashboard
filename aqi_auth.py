@@ -117,7 +117,7 @@ def verify_session_token(
     if not isinstance(subject, str) or not isinstance(expires_at, (int, float)):
         return None
     current_time = int(time.time() if now is None else now)
-    if expires_at < current_time:
+    if expires_at <= current_time:
         return None
     return payload
 
@@ -127,9 +127,10 @@ def credentials_match(username: str, password: str) -> bool:
     expected_password = os.getenv("AQI_PASSWORD", "")
     if not expected_user or not expected_password:
         return False
-    return hmac.compare_digest(username, expected_user) and hmac.compare_digest(
-        password, expected_password
-    )
+    # Compare both fields so a wrong username does not skip the password check.
+    user_ok = hmac.compare_digest(username, expected_user)
+    password_ok = hmac.compare_digest(password, expected_password)
+    return user_ok and password_ok
 
 
 def basic_token_matches(header: str) -> bool:

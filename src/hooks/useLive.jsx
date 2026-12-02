@@ -61,9 +61,8 @@ export function LiveProvider({ children }) {
   }, [commit])
 
   useEffect(() => {
-    let active = true
     getLatest()
-      .then((data) => { if (active) absorb(data) })
+      .then((data) => absorb(data))
       .catch(() => {})
 
     setConnection(navigator.onLine ? 'connecting' : 'offline')
@@ -78,7 +77,6 @@ export function LiveProvider({ children }) {
       setConnection(navigator.onLine ? 'reconnecting' : 'offline')
     }
     return () => {
-      active = false
       stream.close()
     }
   }, [absorb, reconnectKey])

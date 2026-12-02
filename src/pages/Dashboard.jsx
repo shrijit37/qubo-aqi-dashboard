@@ -41,7 +41,7 @@ export default function Dashboard() {
         if (Array.isArray(cached.readings)) setHistory(cached.readings)
       }
     }
-  }, [cacheKey])
+  }, [windowHours, cacheKey])
 
   useEffect(() => { load() }, [load])
   useEffect(() => {

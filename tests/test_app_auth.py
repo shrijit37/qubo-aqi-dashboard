@@ -2,6 +2,7 @@ import asyncio
 import ipaddress
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -414,6 +415,31 @@ class ClientAddressTests(unittest.TestCase):
         with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
             request = self.Request("172.18.0.1", "not-an-ip")
             self.assertEqual(dashboard.client_address(request), "172.18.0.1")
+
+    def test_multi_proxy_chain_skips_configured_trusted_hops(self):
+        proxies = (
+            ipaddress.ip_network("172.18.0.0/16"),
+            ipaddress.ip_network("10.0.0.0/8"),
+        )
+        with patch.object(dashboard, "TRUSTED_PROXIES", proxies), \
+             patch.object(dashboard, "TRUSTED_PROXY_COUNT", 2):
+            request = self.Request("10.0.0.2", "203.0.113.9, 198.51.100.4, 172.18.0.1")
+            self.assertEqual(dashboard.client_address(request), "198.51.100.4")
+
+
+class LoginFailureMapTests(unittest.TestCase):
+    def test_cap_eviction_keeps_active_lockout(self):
+        with patch.object(dashboard, "LOGIN_MAX_KEYS", 2):
+            now = time.time()
+            dashboard._LOGIN_FAILURES.clear()
+            dashboard._LOGIN_FAILURES["active"] = [now]
+            dashboard._LOGIN_FAILURES["old"] = [now - 120]
+            try:
+                dashboard.note_login_failure("newcomer")
+                self.assertIn("active", dashboard._LOGIN_FAILURES)
+                self.assertNotIn("old", dashboard._LOGIN_FAILURES)
+            finally:
+                dashboard._LOGIN_FAILURES.clear()
 
 
 class StoreSampleTimeTests(unittest.TestCase):

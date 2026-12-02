@@ -85,7 +85,12 @@ export function LiveProvider({ children }) {
       const stamp = isReading ? readingTime(data) : null
       if (isReading && stamp != null) {
         const fresh = Date.now() - stamp <= STALE_READING_MS
-        setConnection((current) => (fresh ? 'live' : current === 'live' ? 'reconnecting' : current))
+        // A buffered SSE frame or a late fetch must not claim a live
+        // connection while the device is offline.
+        const online = typeof navigator === 'undefined' || navigator.onLine
+        setConnection((current) => (
+          fresh && online ? 'live' : current === 'live' ? 'reconnecting' : current
+        ))
       }
       commit(patch, stamp)
     }

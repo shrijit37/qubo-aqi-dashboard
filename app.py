@@ -92,6 +92,10 @@ def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
 
 
 TRUSTED_PROXIES = _trusted_proxy_networks()
+try:
+    TRUSTED_PROXY_COUNT = max(1, int(os.getenv("AQI_TRUSTED_PROXY_COUNT", "1")))
+except (TypeError, ValueError):
+    TRUSTED_PROXY_COUNT = 1
 if not TRUSTED_PROXIES:
     LOG.warning(
         "AQI_TRUSTED_PROXIES is unset; forwarded address/proto headers are ignored. "
@@ -646,10 +650,13 @@ def client_address(request: web.Request) -> str:
     peer = request.remote or "unknown"
     if not trusted_peer(request):
         return peer
-    # The proxy controls this header; take the right-most real client hop and
-    # validate it so a malformed value cannot become an unbounded map key.
+    # The proxy controls this header. Skip the configured number of trusted
+    # hops on the right (each proxy appends one) to get the real client; with a
+    # chain of proxies the last entry would otherwise be another proxy IP.
     forwarded = request.headers.get("X-Forwarded-For", "")
-    candidate = forwarded.rsplit(",", 1)[-1].strip()[:64]
+    hops = [hop.strip()[:64] for hop in forwarded.split(",") if hop.strip()]
+    index = -TRUSTED_PROXY_COUNT if TRUSTED_PROXY_COUNT <= len(hops) else 0
+    candidate = hops[index] if hops else ""
     try:
         if candidate:
             ipaddress.ip_address(candidate)
@@ -726,10 +733,12 @@ def login_rate_limited(address: str) -> bool:
 def note_login_failure(address: str) -> None:
     now = time.time()
     _prune_login_failures(now)
-    # Bound the map itself: a rotating attacker must not be able to grow it
-    # without limit before the next time-window prune.
-    while len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS:
-        _LOGIN_FAILURES.pop(next(iter(_LOGIN_FAILURES)))
+    # Bound the map itself, but never evict a bucket that is currently active:
+    # rotating usernames must not clear someone else's live lockout. Evict the
+    # least recently failed key instead.
+    while len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS and address not in _LOGIN_FAILURES:
+        victim = min(_LOGIN_FAILURES, key=lambda key: max(_LOGIN_FAILURES[key]))
+        _LOGIN_FAILURES.pop(victim, None)
     _LOGIN_FAILURES.setdefault(address, []).append(now)
 
 

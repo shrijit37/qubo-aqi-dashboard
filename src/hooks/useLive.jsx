@@ -25,9 +25,7 @@ export function LiveProvider({ children }) {
   const [connection, setConnection] = useState(
     () => (typeof navigator !== 'undefined' && navigator.onLine ? 'connecting' : 'offline'),
   )
-  const [lastUpdated, setLastUpdated] = useState(
-    cached.current?.readingAt || cached.current?.savedAt || null,
-  )
+  const [lastUpdated, setLastUpdated] = useState(cached.current?.readingAt || null)
   const [reconnectKey, setReconnectKey] = useState(0)
   const listeners = useRef(new Set())
   const snapshot = useRef({ ...(cached.current || {}) })
@@ -43,7 +41,7 @@ export function LiveProvider({ children }) {
       savedAt: Date.now(),
       // Keep the last real reading's time across status-only messages so the
       // offline banner never claims a fresh reading that never arrived.
-      readingAt: readingAt || snapshot.current.readingAt || Date.now(),
+      readingAt: readingAt || snapshot.current.readingAt || null,
     }
     writeCache(SNAPSHOT_KEY, snapshot.current)
     setLastUpdated(snapshot.current.readingAt)

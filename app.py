@@ -74,6 +74,23 @@ CSP = (
 )
 LOGIN_WINDOW_SECONDS = 300
 LOGIN_MAX_FAILURES = 10
+LOGIN_MAX_KEYS = 4096
+
+def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
+    """CIDRs whose X-Forwarded-For may be trusted (never inferred from privacy)."""
+    networks = []
+    for entry in os.getenv("AQI_TRUSTED_PROXIES", "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            LOG.warning("Ignoring invalid AQI_TRUSTED_PROXIES entry: %s", entry)
+    return tuple(networks)
+
+
+TRUSTED_PROXIES = _trusted_proxy_networks()
 _LOGIN_FAILURES: dict[str, list[float]] = {}
 
 SCHEMA = """
@@ -592,27 +609,30 @@ def same_origin_request(request: web.Request) -> bool:
 
 
 def client_address(request: web.Request) -> str:
-    """Rate-limit key that still works behind the bundled reverse proxy.
+    """Rate-limit key that can only be overridden by a configured proxy.
 
-    ``X-Forwarded-For`` is only trusted when the immediate peer is a private or
-    loopback address (the Docker/Traefik setup). A directly exposed deployment
-    keys on the real peer and cannot be spoofed into evading the limiter.
+    Private/loopback peers are *not* automatically trusted: any container or
+    local tunnel can present one and forge X-Forwarded-For. Deployments behind
+    a reverse proxy must list its CIDR in ``AQI_TRUSTED_PROXIES``; everyone else
+    is keyed on the real TCP peer.
     """
     peer = request.remote or "unknown"
+    try:
+        peer_ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    if not any(peer_ip in network for network in TRUSTED_PROXIES):
+        return peer
+    # The proxy controls this header; take the right-most real client hop and
+    # validate it so a malformed value cannot become an unbounded map key.
     forwarded = request.headers.get("X-Forwarded-For", "")
-    if forwarded:
-        try:
-            trusted_peer = ipaddress.ip_address(peer).is_private or ipaddress.ip_address(
-                peer
-            ).is_loopback
-        except ValueError:
-            trusted_peer = False
-        if trusted_peer:
-            # Traefik appends the real peer to any client-supplied value, so the
-            # last hop is the one we trust; the leftmost entry is spoofable.
-            candidate = forwarded.rsplit(",", 1)[-1].strip()
-            if candidate:
-                return candidate
+    candidate = forwarded.rsplit(",", 1)[-1].strip()[:64]
+    try:
+        if candidate:
+            ipaddress.ip_address(candidate)
+            return candidate
+    except ValueError:
+        pass
     return peer
 
 
@@ -663,7 +683,13 @@ def login_rate_limited(address: str) -> bool:
 
 
 def note_login_failure(address: str) -> None:
-    _LOGIN_FAILURES.setdefault(address, []).append(time.time())
+    now = time.time()
+    _prune_login_failures(now)
+    # Bound the map itself: a rotating attacker must not be able to grow it
+    # without limit before the next time-window prune.
+    while len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS:
+        _LOGIN_FAILURES.pop(next(iter(_LOGIN_FAILURES)))
+    _LOGIN_FAILURES.setdefault(address, []).append(now)
 
 
 def set_session_cookie(response: web.Response, request: web.Request, token: str) -> None:
@@ -992,6 +1018,12 @@ async def handle_stream(request: web.Request) -> web.StreamResponse:
     try:
         await write_sse(resp, {"type": "snapshot", **hub.snapshot()})
         while True:
+            # auth_middleware authenticates only when the stream is opened.
+            # Revalidate on every iteration (at least every 15 s) so sign-out
+            # revocation and token expiry also close streams already open.
+            if auth_enabled() and not current_session(request):
+                await write_sse(resp, {"type": "session_expired"})
+                break
             try:
                 message = await asyncio.wait_for(queue.get(), timeout=15)
             except TimeoutError:

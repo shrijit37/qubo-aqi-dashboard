@@ -1,5 +1,8 @@
+import asyncio
+import ipaddress
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from aiohttp import encode_basic_auth, web
@@ -264,13 +267,83 @@ class ClientAddressTests(unittest.TestCase):
             self.remote = remote
             self.headers = {"X-Forwarded-For": forwarded} if forwarded else {}
 
-    def test_trusts_forwarded_for_from_private_proxy(self):
+    def test_private_peer_is_not_trusted_without_configuration(self):
         request = self.Request("172.18.0.1", "203.0.113.9, 10.0.0.1")
-        self.assertEqual(dashboard.client_address(request), "10.0.0.1")
+        self.assertEqual(dashboard.client_address(request), "172.18.0.1")
 
     def test_ignores_forwarded_for_from_public_peer(self):
         request = self.Request("8.8.8.8", "198.51.100.7")
         self.assertEqual(dashboard.client_address(request), "8.8.8.8")
+
+    def test_only_configured_proxy_may_set_client_address(self):
+        proxy = (ipaddress.ip_network("172.18.0.0/16"),)
+        with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
+            trusted = self.Request("172.18.0.1", "203.0.113.9, 10.0.0.1")
+            self.assertEqual(dashboard.client_address(trusted), "10.0.0.1")
+            other_container = self.Request("10.0.0.5", "198.51.100.7")
+            self.assertEqual(dashboard.client_address(other_container), "10.0.0.5")
+
+    def test_malformed_forwarded_for_is_ignored(self):
+        proxy = (ipaddress.ip_network("172.18.0.0/16"),)
+        with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
+            request = self.Request("172.18.0.1", "not-an-ip")
+            self.assertEqual(dashboard.client_address(request), "172.18.0.1")
+
+
+class StreamRevocationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.env = patch.dict(os.environ, CREDENTIALS, clear=True)
+        self.env.start()
+        dashboard._LOGIN_FAILURES.clear()
+        self.hub = SimpleNamespace(
+            subscribers=set(),
+            snapshot=lambda: {"status": {"mqtt": "connected"}},
+            store=SimpleNamespace(set_setting=lambda *_: None),
+        )
+        application = web.Application(middlewares=[dashboard.auth_middleware])
+        application["hub"] = self.hub
+        application["session_version"] = 0
+        application.router.add_get("/api/stream", dashboard.handle_stream)
+        application.router.add_post("/api/auth/login", dashboard.handle_auth_login)
+        application.router.add_post("/api/auth/logout", dashboard.handle_auth_logout)
+        self.application = application
+        self.client = TestClient(TestServer(application))
+        await self.client.start_server()
+        self.origin = str(self.client.make_url("/").origin())
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        dashboard._LOGIN_FAILURES.clear()
+        self.env.stop()
+
+    async def test_open_stream_stops_after_session_revocation(self):
+        login = await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
+        )
+        self.assertEqual(login.status, 200)
+
+        response = await self.client.session.get(str(self.client.make_url("/api/stream")))
+        self.assertEqual(response.status, 200)
+        async def next_event():
+            while True:
+                line = await asyncio.wait_for(response.content.readline(), 3)
+                if line.startswith(b"data:"):
+                    return line
+
+        try:
+            self.assertIn(b"snapshot", await next_event())
+            # Sign out while this stream is still open: the server advances the
+            # revocation generation, which must terminate the live feed.
+            logout = await self.client.post("/api/auth/logout", headers={"Origin": self.origin})
+            self.assertEqual(logout.status, 200)
+            for queue in list(self.hub.subscribers):
+                await queue.put({"type": "reading", "data": {"pm25": 12}})
+            self.assertIn(b"reading", await next_event())
+            self.assertIn(b"session_expired", await next_event())
+        finally:
+            response.release()
 
 
 class SecretStore:

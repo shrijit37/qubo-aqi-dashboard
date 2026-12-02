@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink } from 'react-router-dom'
-import Dither from './Dither'
+import AtmosphericDither from './AtmosphericDither'
 import { useLive } from '../hooks/useLive'
-import { isLive, statusText } from '../lib/format'
+import { band, category, isLive, statusText } from '../lib/format'
 
 function Brand() {
   return (
@@ -23,8 +23,11 @@ function Brand() {
 }
 
 export default function Layout({ children }) {
-  const { status } = useLive()
+  const { status, latest } = useLive()
   const [installEvent, setInstallEvent] = useState(null)
+  const pm = latest?.pm25 ?? null
+  const airBand = band(pm)
+  const airColor = category(pm).color
 
   useEffect(() => {
     const onPrompt = (event) => { event.preventDefault(); setInstallEvent(event) }
@@ -41,27 +44,9 @@ export default function Layout({ children }) {
 
   return (
     <div className="app-shell">
-      <div className="bg-layer" aria-hidden="true">
-        <Dither
-          backgroundColor="#080d18"
-          palette={['#08111f', '#0d2036', '#12344f', '#0e4152', '#155269']}
-          waveColor="#38bdf8"
-          pixelSize={3}
-          waveSpeed={0.14}
-          waveFrequency={2.4}
-          waveAmplitude={0.5}
-          scale={0.95}
-          contrast={1.35}
-          brightness={0.06}
-          ditherMode="bayer"
-          mouseEffect="reveal"
-          mouseRadius={0.7}
-          mouseStrength={0.8}
-          trail={0.45}
-          clickRipple
-          intro
-          dpr={1}
-        />
+      <div className={`bg-layer band-${airBand}`} aria-hidden="true">
+        <AtmosphericDither />
+        <div className="bg-glow" style={{ background: `radial-gradient(760px 420px at 10% -5%, ${airColor}26, transparent 72%)` }} />
         <div className="bg-veil" />
       </div>
 

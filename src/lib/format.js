@@ -7,6 +7,16 @@ export const NOTES = {
   hazardous: 'Hazardous air. Stay indoors with filtration on.',
 }
 
+export function band(v) {
+  if (v == null) return 'waiting'
+  if (v <= 50) return 'good'
+  if (v <= 100) return 'moderate'
+  if (v <= 150) return 'sensitive'
+  if (v <= 200) return 'unhealthy'
+  if (v <= 300) return 'very'
+  return 'hazardous'
+}
+
 export function category(v) {
   if (v == null) {
     return {

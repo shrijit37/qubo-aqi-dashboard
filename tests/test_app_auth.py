@@ -1,0 +1,142 @@
+import os
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from aiohttp import encode_basic_auth, web
+from aiohttp.test_utils import TestClient, TestServer
+
+import app as dashboard
+from aqi_auth import SESSION_COOKIE, create_session_token
+
+CREDENTIALS = {"AQI_USERNAME": "alice", "AQI_PASSWORD": "correct horse"}
+
+
+async def shell(request):
+    return web.Response(text="shell")
+
+
+async def private(request):
+    return web.json_response({"ok": True})
+
+
+async def asset(request):
+    return web.Response(text="js")
+
+
+class AuthApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.env = patch.dict(os.environ, CREDENTIALS, clear=True)
+        self.env.start()
+        dashboard._LOGIN_FAILURES.clear()
+
+        application = web.Application(middlewares=[dashboard.auth_middleware])
+        application.on_response_prepare.append(dashboard.add_security_headers)
+        application.router.add_get("/", shell)
+        application.router.add_get("/api/private", private)
+        application.router.add_get("/api/auth/status", dashboard.handle_auth_status)
+        application.router.add_post("/api/auth/login", dashboard.handle_auth_login)
+        application.router.add_post("/api/auth/logout", dashboard.handle_auth_logout)
+        application.router.add_get("/assets/app.js", asset)
+        self.client = TestClient(TestServer(application))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        dashboard._LOGIN_FAILURES.clear()
+        self.env.stop()
+
+    async def test_api_requires_session_but_shell_is_public(self):
+        response = await self.client.get("/api/private")
+        self.assertEqual(response.status, 401)
+        self.assertEqual((await response.json())["error"], "auth_required")
+        self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+        self.assertIn("Content-Security-Policy", response.headers)
+
+        shell = await self.client.get("/")
+        self.assertEqual(shell.status, 200)
+        self.assertEqual(shell.headers["Cache-Control"], "no-cache")
+
+    async def test_status_reports_unauthenticated(self):
+        response = await self.client.get("/api/auth/status")
+        self.assertEqual(response.status, 200)
+        payload = await response.json()
+        self.assertTrue(payload["auth_enabled"])
+        self.assertFalse(payload["authenticated"])
+
+    async def test_login_sets_persistent_cookie_and_unlocks_api(self):
+        response = await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+        )
+        self.assertEqual(response.status, 200)
+        cookie = response.cookies.get(SESSION_COOKIE)
+        self.assertIsNotNone(cookie)
+        self.assertTrue(cookie["httponly"])
+        self.assertGreater(int(cookie["max-age"]), 86_400)
+
+        unlocked = await self.client.get("/api/private")
+        self.assertEqual(unlocked.status, 200)
+        self.assertEqual((await unlocked.json())["ok"], True)
+
+        status = await self.client.get("/api/auth/status")
+        self.assertTrue((await status.json())["authenticated"])
+
+    async def test_wrong_password_is_rejected(self):
+        response = await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "wrong"},
+        )
+        self.assertEqual(response.status, 401)
+        self.assertEqual((await response.json())["error"], "invalid_credentials")
+        self.assertIsNone(response.cookies.get(SESSION_COOKIE))
+
+    async def test_logout_clears_the_session(self):
+        await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+        )
+        self.assertEqual((await self.client.get("/api/private")).status, 200)
+
+        response = await self.client.post("/api/auth/logout")
+        self.assertEqual(response.status, 200)
+        cleared = response.cookies.get(SESSION_COOKIE)
+        self.assertTrue(cleared is None or cleared["max-age"] == "0" or cleared.value == "")
+        self.assertEqual((await self.client.get("/api/private")).status, 401)
+
+    async def test_legacy_basic_auth_still_works(self):
+        response = await self.client.get(
+            "/api/private",
+            headers={"Authorization": encode_basic_auth("alice", "correct horse")},
+        )
+        self.assertEqual(response.status, 200)
+
+    async def test_expired_cookie_is_rejected(self):
+        token, _ = create_session_token("alice", ttl=-1)
+        response = await self.client.get(
+            "/api/private",
+            cookies={SESSION_COOKIE: token},
+        )
+        self.assertEqual(response.status, 401)
+
+    async def test_login_is_rate_limited(self):
+        with patch("app.LOGIN_MAX_FAILURES", 2), patch("app.asyncio.sleep", new=AsyncMock()):
+            for _ in range(2):
+                response = await self.client.post(
+                    "/api/auth/login",
+                    json={"username": "alice", "password": "wrong"},
+                )
+                self.assertEqual(response.status, 401)
+            blocked = await self.client.post(
+                "/api/auth/login",
+                json={"username": "alice", "password": "correct horse"},
+            )
+            self.assertEqual(blocked.status, 429)
+
+    async def test_hashed_assets_are_immutable(self):
+        response = await self.client.get("/assets/app.js")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["Cache-Control"], "public, max-age=31536000, immutable")
+
+
+if __name__ == "__main__":
+    unittest.main()

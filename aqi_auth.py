@@ -1,0 +1,144 @@
+"""Small, dependency-free session helpers for the AQI dashboard.
+
+The dashboard is a single-user app. A successful login receives an
+HMAC-signed, HttpOnly cookie that lasts for ``AQI_SESSION_DAYS`` (30 by
+default). Keeping the signing key stable across restarts means an installed
+PWA stays signed in instead of asking for the password again every time the
+container is redeployed.
+
+This module intentionally uses only the standard library so the token logic can
+be unit-tested without installing aiohttp/qubopy.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import hmac
+import json
+import os
+import time
+from typing import Any
+
+SESSION_COOKIE = "aqi_session"
+DEFAULT_SESSION_DAYS = 30
+MAX_SESSION_DAYS = 365
+
+
+def auth_enabled() -> bool:
+    """Authentication is on only when both credentials are configured."""
+    return bool(os.getenv("AQI_USERNAME") and os.getenv("AQI_PASSWORD"))
+
+
+def session_days() -> int:
+    try:
+        days = int(os.getenv("AQI_SESSION_DAYS", str(DEFAULT_SESSION_DAYS)))
+    except (TypeError, ValueError):
+        days = DEFAULT_SESSION_DAYS
+    return max(1, min(days, MAX_SESSION_DAYS))
+
+
+def session_ttl_seconds() -> int:
+    return session_days() * 86_400
+
+
+def session_secret() -> bytes:
+    """Return the cookie signing key.
+
+    An explicit ``AQI_SESSION_SECRET`` is preferred. Otherwise the key is
+    derived from the configured username/password, so changing the password
+    invalidates every existing session (the desired behaviour).
+    """
+    explicit = os.getenv("AQI_SESSION_SECRET")
+    if explicit:
+        return explicit.encode("utf-8")
+    user = os.getenv("AQI_USERNAME", "")
+    password = os.getenv("AQI_PASSWORD", "")
+    return hashlib.sha256(f"aqi-session-v1:{user}:{password}".encode("utf-8")).digest()
+
+
+def _b64encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64decode(value: str) -> bytes:
+    padding = "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(value + padding)
+
+
+def create_session_token(
+    user: str,
+    *,
+    now: float | None = None,
+    ttl: int | None = None,
+    secret: bytes | None = None,
+) -> tuple[str, int]:
+    """Create ``(token, expires_at)`` for a user."""
+    issued_at = int(time.time() if now is None else now)
+    lifetime = session_ttl_seconds() if ttl is None else int(ttl)
+    payload = {"sub": user, "iat": issued_at, "exp": issued_at + lifetime}
+    encoded = _b64encode(
+        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    )
+    signature = hmac.new(
+        secret or session_secret(), encoded.encode("ascii"), hashlib.sha256
+    ).digest()
+    return f"{encoded}.{_b64encode(signature)}", payload["exp"]
+
+
+def verify_session_token(
+    token: str | None,
+    *,
+    now: float | None = None,
+    secret: bytes | None = None,
+) -> dict[str, Any] | None:
+    """Return the token payload when the signature and expiry are valid."""
+    if not token or token.count(".") != 1:
+        return None
+    encoded, supplied_signature = token.split(".", 1)
+    try:
+        expected = hmac.new(
+            secret or session_secret(), encoded.encode("ascii"), hashlib.sha256
+        ).digest()
+        supplied = _b64decode(supplied_signature)
+    except (ValueError, UnicodeError, binascii.Error):
+        return None
+    if not hmac.compare_digest(expected, supplied):
+        return None
+    try:
+        payload = json.loads(_b64decode(encoded).decode("utf-8"))
+    except (ValueError, UnicodeError, binascii.Error, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    subject = payload.get("sub")
+    expires_at = payload.get("exp")
+    if not isinstance(subject, str) or not isinstance(expires_at, (int, float)):
+        return None
+    current_time = int(time.time() if now is None else now)
+    if expires_at < current_time:
+        return None
+    return payload
+
+
+def credentials_match(username: str, password: str) -> bool:
+    expected_user = os.getenv("AQI_USERNAME", "")
+    expected_password = os.getenv("AQI_PASSWORD", "")
+    if not expected_user or not expected_password:
+        return False
+    return hmac.compare_digest(username, expected_user) and hmac.compare_digest(
+        password, expected_password
+    )
+
+
+def basic_token_matches(header: str) -> bool:
+    """Validate an ``Authorization: Basic ...`` header, if present."""
+    if not header.startswith("Basic "):
+        return False
+    try:
+        decoded = base64.b64decode(header[6:]).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    username, _, password = decoded.partition(":")
+    return credentials_match(username, password)

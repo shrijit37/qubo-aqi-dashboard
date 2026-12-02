@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getHistory, getLatest } from '../lib/api'
 import { category, dateTimeLabel, timeLabel } from '../lib/format'
+import { readCachedValue, writeCache } from '../lib/cache'
 import { useLive } from '../hooks/useLive'
 import LineChart from '../components/LineChart'
 import StatBento from '../components/StatBento'
@@ -23,6 +24,8 @@ export default function Dashboard() {
   const [localSummary, setLocalSummary] = useState(null)
   const [, forceTick] = useState(0)
 
+  const cacheKey = `history:${windowHours}`
+
   const load = useCallback(async () => {
     try {
       const [latest, hist] = await Promise.all([getLatest(), getHistory(windowHours)])
@@ -31,14 +34,27 @@ export default function Dashboard() {
       setHistory(hist.readings || [])
     } catch (error) {
       console.warn('poll failed', error)
+      const cached = readCachedValue(cacheKey)
+      if (cached) {
+        if (cached.latest) setLocalLatest(cached.latest)
+        if (cached.summary) setLocalSummary(cached.summary)
+        if (Array.isArray(cached.readings)) setHistory(cached.readings)
+      }
     }
-  }, [windowHours])
+  }, [cacheKey])
 
   useEffect(() => { load() }, [load])
   useEffect(() => {
     const timer = setInterval(load, 60_000)
     return () => clearInterval(timer)
   }, [load])
+
+  // Keep the last successful window on disk so a cold offline launch is useful.
+  useEffect(() => {
+    if (history.length) {
+      writeCache(cacheKey, { readings: history, latest: localLatest, summary: localSummary })
+    }
+  }, [cacheKey, history, localLatest, localSummary])
 
   useEffect(() => subscribe((msg) => {
     if (msg.type === 'reading' && msg.data) {

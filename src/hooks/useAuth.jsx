@@ -1,0 +1,143 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import {
+  AuthError,
+  getAuthStatus,
+  login as loginRequest,
+  logout as logoutRequest,
+  onUnauthorized,
+} from '../lib/api'
+import { clearAppCache, readCachedValue, writeCache } from '../lib/cache'
+
+const AuthContext = createContext(null)
+const AUTH_CACHE_KEY = 'auth'
+
+function cachedAuth() {
+  const cached = readCachedValue(AUTH_CACHE_KEY)
+  if (!cached || typeof cached !== 'object') return null
+  const expired = cached.expiresAt && cached.expiresAt * 1000 <= Date.now()
+  if (expired) return { ...cached, authenticated: false }
+  return cached
+}
+
+export function AuthProvider({ children }) {
+  const [state, setState] = useState(() => {
+    const cached = cachedAuth()
+    return {
+      // A previously signed-in device can render the cached shell immediately;
+      // the session is revalidated in the background.
+      loading: !cached?.authenticated,
+      authenticated: Boolean(cached?.authenticated),
+      authEnabled: cached?.authEnabled !== false,
+      user: cached?.user || null,
+      expiresAt: cached?.expiresAt || null,
+      sessionDays: cached?.sessionDays || null,
+    }
+  })
+
+  const persist = useCallback((next) => {
+    setState(next)
+    writeCache(AUTH_CACHE_KEY, next)
+  }, [])
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await getAuthStatus()
+      persist({
+        loading: false,
+        authenticated: Boolean(data.authenticated),
+        authEnabled: Boolean(data.auth_enabled),
+        user: data.user || null,
+        expiresAt: data.expires_at || null,
+        sessionDays: data.session_days || null,
+      })
+    } catch (error) {
+      if (error instanceof AuthError) {
+        clearAppCache()
+        persist({
+          loading: false,
+          authenticated: false,
+          authEnabled: true,
+          user: null,
+          expiresAt: null,
+          sessionDays: null,
+        })
+        return
+      }
+      // A network failure must never sign the user out. Keep the last known
+      // authenticated state and let the offline banner explain what happened.
+      setState((current) => ({ ...current, loading: false }))
+    }
+  }, [persist])
+
+  useEffect(() => {
+    refresh()
+    const unsubscribe = onUnauthorized(() => {
+      clearAppCache()
+      setState({
+        loading: false,
+        authenticated: false,
+        authEnabled: true,
+        user: null,
+        expiresAt: null,
+        sessionDays: null,
+      })
+    })
+    const revalidate = () => {
+      if (navigator.onLine) refresh()
+    }
+    window.addEventListener('online', revalidate)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') revalidate()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      unsubscribe()
+      window.removeEventListener('online', revalidate)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [refresh])
+
+  const login = useCallback(async (username, password) => {
+    const data = await loginRequest(username, password)
+    persist({
+      loading: false,
+      authenticated: true,
+      authEnabled: true,
+      user: data.user || username,
+      expiresAt: data.expires_at || null,
+      sessionDays: data.session_days || null,
+    })
+    return data
+  }, [persist])
+
+  const logout = useCallback(async () => {
+    try {
+      await logoutRequest()
+    } catch {
+      // Even if the network call fails, clear local state and cached readings.
+    } finally {
+      clearAppCache()
+      setState({
+        loading: false,
+        authenticated: false,
+        authEnabled: true,
+        user: null,
+        expiresAt: null,
+        sessionDays: null,
+      })
+    }
+  }, [])
+
+  const value = useMemo(
+    () => ({ ...state, login, logout, refresh }),
+    [state, login, logout, refresh],
+  )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
+}
+
+export function useAuth() {
+  const context = useContext(AuthContext)
+  if (!context) throw new Error('useAuth must be used inside AuthProvider')
+  return context
+}

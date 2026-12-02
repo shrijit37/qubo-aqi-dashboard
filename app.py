@@ -16,9 +16,7 @@ Environment variables:
 from __future__ import annotations
 
 import asyncio
-import base64
 import csv
-import hmac
 import io
 import json
 import logging
@@ -33,6 +31,16 @@ from aiohttp import ClientSession, ClientTimeout, web
 from qubopy import QuboAuth, QuboClient, QuboMqttEvent, QuboMqttListener
 from qubopy.devices import QuboAirPurifier
 
+from aqi_auth import (
+    SESSION_COOKIE,
+    auth_enabled,
+    basic_token_matches,
+    create_session_token,
+    credentials_match,
+    session_days,
+    verify_session_token,
+)
+
 LOG = logging.getLogger("aqi")
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -46,6 +54,24 @@ PORT = int(os.getenv("PORT", "3000"))
 REFRESH_INTERVAL = max(10, int(os.getenv("REFRESH_INTERVAL", "30")))
 OPENMETEO_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+
+CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "font-src 'self'; "
+    "worker-src 'self'; "
+    "manifest-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "object-src 'none'"
+)
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_MAX_FAILURES = 10
+_LOGIN_FAILURES: dict[str, list[float]] = {}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS readings (
@@ -533,25 +559,162 @@ async def outdoor_loop(hub: Hub, session: web.ClientSession, stop: asyncio.Event
 # --------------------------------------------------------------------------- #
 
 
-@web.middleware
-async def basic_auth(request: web.Request, handler: Any) -> web.StreamResponse:
-    user = os.getenv("AQI_USERNAME")
-    password = os.getenv("AQI_PASSWORD")
-    if not user or not password:
-        return await handler(request)
-    header = request.headers.get("Authorization", "")
-    if header.startswith("Basic "):
-        try:
-            decoded = base64.b64decode(header[6:]).decode("utf-8")
-            supplied_user, _, supplied_pass = decoded.partition(":")
-            if hmac.compare_digest(supplied_user, user) and hmac.compare_digest(supplied_pass, password):
-                return await handler(request)
-        except (ValueError, UnicodeDecodeError):
-            pass
-    raise web.HTTPUnauthorized(
-        headers={"WWW-Authenticate": 'Basic realm="AQI Insights", charset="UTF-8"'},
-        text="Authentication required",
+def request_is_https(request: web.Request) -> bool:
+    if request.secure:
+        return True
+    forwarded = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
+    return forwarded == "https"
+
+
+def current_session(request: web.Request) -> dict[str, Any] | None:
+    """Accept either the persistent session cookie or legacy Basic auth."""
+    if basic_token_matches(request.headers.get("Authorization", "")):
+        return {"sub": os.getenv("AQI_USERNAME"), "basic": True}
+    payload = verify_session_token(request.cookies.get(SESSION_COOKIE))
+    if payload and payload.get("sub") == os.getenv("AQI_USERNAME"):
+        return payload
+    return None
+
+
+def _prune_login_failures(now: float) -> None:
+    for address, attempts in list(_LOGIN_FAILURES.items()):
+        recent = [stamp for stamp in attempts if now - stamp < LOGIN_WINDOW_SECONDS]
+        if recent:
+            _LOGIN_FAILURES[address] = recent
+        else:
+            _LOGIN_FAILURES.pop(address, None)
+
+
+def login_rate_limited(address: str) -> bool:
+    now = time.time()
+    _prune_login_failures(now)
+    return len(_LOGIN_FAILURES.get(address, [])) >= LOGIN_MAX_FAILURES
+
+
+def note_login_failure(address: str) -> None:
+    _LOGIN_FAILURES.setdefault(address, []).append(time.time())
+
+
+def set_session_cookie(response: web.Response, request: web.Request, token: str) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=session_days() * 86_400,
+        httponly=True,
+        samesite="Lax",
+        secure=request_is_https(request),
+        path="/",
     )
+
+
+@web.middleware
+async def auth_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    """Protect the API while letting the public app shell render the login UI.
+
+    Static files and the SPA shell contain no private data. All ``/api/*``
+    routes except the auth handshake require a valid session cookie (or the
+    legacy Basic-auth header for scripts and monitoring).
+    """
+    if not auth_enabled():
+        return await handler(request)
+    path = request.path
+    if not path.startswith("/api/") or path.startswith("/api/auth/"):
+        return await handler(request)
+    if current_session(request):
+        return await handler(request)
+    return web.json_response(
+        {"error": "auth_required", "message": "Sign in to continue."},
+        status=401,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def handle_auth_status(request: web.Request) -> web.Response:
+    if not auth_enabled():
+        return web.json_response({
+            "auth_enabled": False,
+            "authenticated": True,
+            "user": None,
+            "expires_at": None,
+            "session_days": 0,
+        })
+    session = current_session(request)
+    return web.json_response({
+        "auth_enabled": True,
+        "authenticated": bool(session),
+        "user": session.get("sub") if session else None,
+        "expires_at": None if not session or session.get("basic") else session.get("exp"),
+        "session_days": session_days(),
+    })
+
+
+async def handle_auth_login(request: web.Request) -> web.Response:
+    if not auth_enabled():
+        return web.json_response({"ok": True, "authenticated": True, "user": None})
+    address = request.remote or "unknown"
+    if login_rate_limited(address):
+        return web.json_response(
+            {"error": "rate_limited", "message": "Too many attempts. Try again in a few minutes."},
+            status=429,
+            headers={"Retry-After": str(LOGIN_WINDOW_SECONDS)},
+        )
+    try:
+        body = await request.json()
+    except (ValueError, json.JSONDecodeError):
+        raise web.HTTPBadRequest(reason="Invalid JSON")
+    username = str(body.get("username") or "").strip()
+    password = str(body.get("password") or "")
+    if not credentials_match(username, password):
+        note_login_failure(address)
+        await asyncio.sleep(0.2)
+        return web.json_response(
+            {"error": "invalid_credentials", "message": "Incorrect username or password."},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
+    _LOGIN_FAILURES.pop(address, None)
+    token, expires_at = create_session_token(username)
+    response = web.json_response({
+        "ok": True,
+        "authenticated": True,
+        "user": username,
+        "expires_at": expires_at,
+        "session_days": session_days(),
+    })
+    set_session_cookie(response, request, token)
+    return response
+
+
+async def handle_auth_logout(request: web.Request) -> web.Response:
+    response = web.json_response({"ok": True, "authenticated": False})
+    response.del_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+async def add_security_headers(request: web.Request, response: web.StreamResponse) -> None:
+    headers = response.headers
+    headers.setdefault("Content-Security-Policy", CSP)
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    headers.setdefault("X-Frame-Options", "DENY")
+    headers.setdefault("Referrer-Policy", "no-referrer")
+    headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    headers.setdefault(
+        "Permissions-Policy", "geolocation=(self), camera=(), microphone=()"
+    )
+    if request_is_https(request):
+        headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+
+    path = request.path
+    if path.startswith("/api/"):
+        headers["Cache-Control"] = "private, no-store"
+    elif path.startswith("/assets/"):
+        headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path == "/sw.js":
+        headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    elif path in ("/", "/index.html", "/insights", "/login", "/offline.html"):
+        headers["Cache-Control"] = "no-cache"
 
 
 async def write_sse(resp: web.StreamResponse, payload: dict[str, Any]) -> None:
@@ -764,11 +927,15 @@ async def on_cleanup(app: web.Application) -> None:
 
 
 def build_app() -> web.Application:
-    app = web.Application(middlewares=[basic_auth])
+    app = web.Application(middlewares=[auth_middleware])
+    app.on_response_prepare.append(add_security_headers)
     app.router.add_get("/", handle_index)
     app.router.add_get("/insights", handle_insights)
     app.router.add_get("/sw.js", handle_service_worker)
     app.router.add_get("/manifest.webmanifest", handle_manifest)
+    app.router.add_get("/api/auth/status", handle_auth_status)
+    app.router.add_post("/api/auth/login", handle_auth_login)
+    app.router.add_post("/api/auth/logout", handle_auth_logout)
     app.router.add_get("/api/latest", handle_latest)
     app.router.add_get("/api/history", handle_history)
     app.router.add_get("/api/outdoor", handle_outdoor)

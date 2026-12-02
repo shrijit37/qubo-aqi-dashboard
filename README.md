@@ -17,8 +17,11 @@ indoor-vs-outdoor insights.
   search-selected location, stored as exact coordinates in SQLite.
 - A single aiohttp service serves the built React app, all `/api/*` routes,
   `/insights` (client-side route), the SSE stream, and the PWA assets.
-- HTTP Basic auth (when `AQI_USERNAME` / `AQI_PASSWORD` are set) covers every
-  page, asset, and API route.
+- When `AQI_USERNAME` / `AQI_PASSWORD` are set, the app shows its own login
+  screen and keeps a signed, HttpOnly session cookie for 30 days
+  (`AQI_SESSION_DAYS`). A network blip never signs you out; only a real 401 or
+  an expired session does. Legacy HTTP Basic auth is still accepted for scripts
+  and monitoring.
 
 ## Frontend
 
@@ -47,9 +50,34 @@ indoor-vs-outdoor insights.
   particle count and speed rise continuously with AQI. It respects
   reduced-motion and pauses off-screen, and keeps the reading readable even
   without WebGL.
-- **PWA**: web manifest, 192/512px + maskable icons, `apple-touch-icon`, and a
-  service worker that caches only the app shell. `/api/*` and `/healthz` are
-  never cached, so live readings always come from the server.
+- **PWA / app shell**: a versioned service worker precaches the complete Vite
+  build (hashed JS/CSS included) and falls back to `offline.html` on a cold
+  offline navigation. Hashed assets are cache-first, icons use
+  stale-while-revalidate, and `/api/*`, `/healthz`, `/sw.js` and authorized
+  requests are never cached. Updates wait for a "New version available —
+  Reload" prompt and clean old caches on activation.
+- **App-like navigation**: a fixed bottom tab bar with safe-area insets on
+  phones, install/account menu, page transitions, scroll reset, offline banner,
+  cached last readings, and disabled location/export actions while offline.
+  Installed PWAs are detected so the install prompt is not shown again.
+
+## Staging deployment
+
+`stage.aqi.shrijit.tech` is a Coolify application that always tracks the most
+recent commit pushed to **any** branch. `.github/workflows/staging.yml` points
+the staging application at the pushed branch and triggers a deploy; the
+`concurrency` group cancels an older run when a newer commit arrives, so staging
+ends up on the latest push even across branches.
+
+Configure the workflow with two repository secrets:
+
+| Secret | Value |
+|---|---|
+| `COOLIFY_TOKEN` | Coolify API token with deploy access |
+| `COOLIFY_APP_UUID` | UUID of the staging application in Coolify |
+
+The workflow can also be run manually from the Actions tab. Staging uses its own
+`/data` volume and database, so it never writes into the production readings.
 
 ## Run locally
 
@@ -82,8 +110,10 @@ image, so production needs only one container.
 | `STATIC_DIR` | `./dist` | Built frontend directory (`/app/dist` in Docker) |
 | `PORT` | `3000` | HTTP port |
 | `REFRESH_INTERVAL` | `30` | Seconds between `aqiRefresh` commands |
-| `AQI_USERNAME` | — | Basic-auth username (auth disabled if unset) |
-| `AQI_PASSWORD` | — | Basic-auth password |
+| `AQI_USERNAME` | — | Dashboard login username (auth disabled if unset) |
+| `AQI_PASSWORD` | — | Dashboard login password |
+| `AQI_SESSION_DAYS` | `30` | How long an installed PWA stays signed in |
+| `AQI_SESSION_SECRET` | derived | Optional explicit cookie signing key; rotate to revoke every session |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 The dashboard is read-only; it never sends control commands to the purifier

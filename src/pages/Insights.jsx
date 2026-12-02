@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getHistoryFull, getInsights, getLatest, getOutdoor } from '../lib/api'
 import { category, dateTimeLabel, fmtNum, heatColor, localHour, timeLabel } from '../lib/format'
+import { readCachedValue, writeCache } from '../lib/cache'
 import { useLive } from '../hooks/useLive'
+import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import LineChart from '../components/LineChart'
 import LocationModal from '../components/LocationModal'
 import StatBento from '../components/StatBento'
+
+const INSIGHTS_CACHE = 'insights'
 
 const HOURS = [6, 24, 168]
 
@@ -16,6 +20,7 @@ const Icon = ({ children }) => (
 
 export default function Insights() {
   const { latest: liveLatest, location: livePlace, outdoorCurrent: liveOutdoor, outdoorPulse, subscribe } = useLive()
+  const online = useOnlineStatus()
   const [insights, setInsights] = useState({})
   const [outdoor, setOutdoor] = useState(null)
   const [indoorRows, setIndoorRows] = useState([])
@@ -35,8 +40,23 @@ export default function Insights() {
       setIndoorRows(hist.readings || [])
       setOutdoorRows(out.rows || [])
       if (latest.latest) setLocalLatest(latest.latest)
+      writeCache(INSIGHTS_CACHE, {
+        insights: ins,
+        outdoor: out,
+        indoorRows: hist.readings || [],
+        outdoorRows: out.rows || [],
+        latest: latest.latest || null,
+      })
     } catch (error) {
       console.warn('load failed', error)
+      const cached = readCachedValue(INSIGHTS_CACHE)
+      if (cached) {
+        if (cached.insights) setInsights(cached.insights)
+        if (cached.outdoor) setOutdoor(cached.outdoor)
+        if (Array.isArray(cached.indoorRows)) setIndoorRows(cached.indoorRows)
+        if (Array.isArray(cached.outdoorRows)) setOutdoorRows(cached.outdoorRows)
+        if (cached.latest) setLocalLatest(cached.latest)
+      }
     }
   }, [])
 
@@ -223,8 +243,17 @@ export default function Insights() {
           <div className="sub">Everything your purifier has recorded, compared with the air outside.</div>
         </div>
         <div className="head-actions">
-          <a className="btn" href="/api/export.csv">Export CSV</a>
-          <button className="btn primary" onClick={() => setModalOpen(true)}>Set location</button>
+          <a
+            className={`btn${online ? '' : ' is-disabled'}`}
+            href={online ? '/api/export.csv' : undefined}
+            aria-disabled={!online}
+            onClick={(event) => { if (!online) event.preventDefault() }}
+          >
+            Export CSV
+          </a>
+          <button className="btn primary" onClick={() => setModalOpen(true)}>
+            Set location
+          </button>
         </div>
       </div>
 

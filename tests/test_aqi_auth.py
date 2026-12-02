@@ -1,0 +1,82 @@
+import base64
+import os
+import unittest
+from unittest.mock import patch
+
+from aqi_auth import (
+    auth_enabled,
+    basic_token_matches,
+    create_session_token,
+    credentials_match,
+    session_days,
+    verify_session_token,
+)
+
+CREDENTIALS = {"AQI_USERNAME": "alice", "AQI_PASSWORD": "correct horse"}
+
+
+class SessionTokenTests(unittest.TestCase):
+    def test_round_trip(self):
+        with patch.dict(os.environ, CREDENTIALS, clear=True):
+            token, expires_at = create_session_token("alice", now=1_000, ttl=60)
+            payload = verify_session_token(token, now=1_030)
+        self.assertEqual(payload["sub"], "alice")
+        self.assertEqual(expires_at, 1_060)
+        self.assertEqual(payload["exp"], 1_060)
+
+    def test_expired_token_is_rejected(self):
+        with patch.dict(os.environ, CREDENTIALS, clear=True):
+            token, _ = create_session_token("alice", now=1_000, ttl=60)
+            payload = verify_session_token(token, now=1_061)
+        self.assertIsNone(payload)
+
+    def test_tampered_token_is_rejected(self):
+        with patch.dict(os.environ, CREDENTIALS, clear=True):
+            token, _ = create_session_token("alice", now=1_000, ttl=60)
+            encoded, signature = token.split(".")
+            tampered = f"{encoded[:-1]}A.{signature}"
+            payload = verify_session_token(tampered, now=1_030)
+        self.assertIsNone(payload)
+
+    def test_other_secret_is_rejected(self):
+        token, _ = create_session_token("alice", now=1_000, ttl=60, secret=b"one")
+        payload = verify_session_token(token, now=1_030, secret=b"two")
+        self.assertIsNone(payload)
+
+    def test_malformed_token_is_rejected(self):
+        self.assertIsNone(verify_session_token("not-a-token"))
+        self.assertIsNone(verify_session_token("a.b.c"))
+        self.assertIsNone(verify_session_token(None))
+
+
+class CredentialTests(unittest.TestCase):
+    def test_auth_requires_both_values(self):
+        with patch.dict(os.environ, {"AQI_USERNAME": "alice"}, clear=True):
+            self.assertFalse(auth_enabled())
+        with patch.dict(os.environ, CREDENTIALS, clear=True):
+            self.assertTrue(auth_enabled())
+
+    def test_credentials_match(self):
+        with patch.dict(os.environ, CREDENTIALS, clear=True):
+            self.assertTrue(credentials_match("alice", "correct horse"))
+            self.assertFalse(credentials_match("alice", "wrong"))
+            self.assertFalse(credentials_match("bob", "correct horse"))
+
+    def test_basic_header(self):
+        encoded = base64.b64encode(b"alice:correct horse").decode()
+        with patch.dict(os.environ, CREDENTIALS, clear=True):
+            self.assertTrue(basic_token_matches(f"Basic {encoded}"))
+            self.assertFalse(basic_token_matches("Bearer token"))
+            self.assertFalse(basic_token_matches("Basic !!!"))
+
+    def test_session_days_are_clamped(self):
+        with patch.dict(os.environ, {"AQI_SESSION_DAYS": "0"}, clear=True):
+            self.assertEqual(session_days(), 1)
+        with patch.dict(os.environ, {"AQI_SESSION_DAYS": "9999"}, clear=True):
+            self.assertEqual(session_days(), 365)
+        with patch.dict(os.environ, {"AQI_SESSION_DAYS": "nope"}, clear=True):
+            self.assertEqual(session_days(), 30)
+
+
+if __name__ == "__main__":
+    unittest.main()

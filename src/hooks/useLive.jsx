@@ -1,33 +1,64 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { getLatest } from '../lib/api'
+import { readCachedValue, writeCache } from '../lib/cache'
 
 const LiveContext = createContext(null)
+const SNAPSHOT_KEY = 'snapshot'
 
-/** One shared EventSource for the whole app, with /api/latest as an immediate seed. */
+/** One shared EventSource for the whole app, with a cached snapshot for offline starts. */
 export function LiveProvider({ children }) {
-  const [status, setStatus] = useState(null)
-  const [latest, setLatest] = useState(null)
-  const [summary, setSummary] = useState(null)
-  const [location, setLocation] = useState(null)
-  const [outdoorCurrent, setOutdoorCurrent] = useState(null)
+  const cached = useRef(readCachedValue(SNAPSHOT_KEY))
+  const [status, setStatus] = useState(cached.current?.status || null)
+  const [latest, setLatest] = useState(cached.current?.latest || null)
+  const [summary, setSummary] = useState(cached.current?.summary || null)
+  const [location, setLocation] = useState(cached.current?.location || null)
+  const [outdoorCurrent, setOutdoorCurrent] = useState(cached.current?.outdoorCurrent || null)
   const [outdoorPulse, setOutdoorPulse] = useState(0)
+  const [connection, setConnection] = useState(
+    () => (typeof navigator !== 'undefined' && navigator.onLine ? 'connecting' : 'offline'),
+  )
+  const [lastUpdated, setLastUpdated] = useState(cached.current?.savedAt || null)
+  const [reconnectKey, setReconnectKey] = useState(0)
   const listeners = useRef(new Set())
+  const snapshot = useRef({ ...(cached.current || {}) })
+
+  const commit = useCallback((patch) => {
+    snapshot.current = { ...snapshot.current, ...patch, savedAt: Date.now() }
+    writeCache(SNAPSHOT_KEY, snapshot.current)
+    setLastUpdated(snapshot.current.savedAt)
+  }, [])
 
   const absorb = useCallback((data) => {
     if (!data || typeof data !== 'object') return
-    const s = data.status && typeof data.status === 'object' ? data.status : data
-    if (s && (s.mqtt !== undefined || s.subscribed !== undefined)) {
-      setStatus({ ...s })
-      const nextLatest = data.latest || s.latest
-      const nextSummary = data.summary_24h || s.summary_24h
-      const nextPlace = data.location || s.location
-      const nextOutdoor = data.outdoor_current || s.outdoor_current
-      if (nextLatest) setLatest(nextLatest)
-      if (nextSummary) setSummary(nextSummary)
-      if (nextPlace) setLocation(nextPlace)
-      if (nextOutdoor) setOutdoorCurrent(nextOutdoor)
+    const source = data.status && typeof data.status === 'object' ? data.status : data
+    const patch = {}
+
+    if (source && (source.mqtt !== undefined || source.subscribed !== undefined)) {
+      setStatus({ ...source })
+      patch.status = { ...source }
+      const nextLatest = data.latest || source.latest
+      const nextSummary = data.summary_24h || source.summary_24h
+      const nextPlace = data.location || source.location
+      const nextOutdoor = data.outdoor_current || source.outdoor_current
+      if (nextLatest) { setLatest(nextLatest); patch.latest = nextLatest }
+      if (nextSummary) { setSummary(nextSummary); patch.summary = nextSummary }
+      if (nextPlace) { setLocation(nextPlace); patch.location = nextPlace }
+      if (nextOutdoor) { setOutdoorCurrent(nextOutdoor); patch.outdoorCurrent = nextOutdoor }
     }
-  }, [])
+
+    if ((data.type === 'reading' || data.type === 'state') && data.data) {
+      setLatest(data.data)
+      patch.latest = data.data
+    }
+    if (data.type === 'outdoor') setOutdoorPulse((value) => value + 1)
+
+    setConnection('live')
+    if (Object.keys(patch).length) commit(patch)
+    else setLastUpdated(Date.now())
+    listeners.current.forEach((listener) => {
+      try { listener(data) } catch { /* a listener must not break the stream */ }
+    })
+  }, [commit])
 
   useEffect(() => {
     let active = true
@@ -35,33 +66,76 @@ export function LiveProvider({ children }) {
       .then((data) => { if (active) absorb(data) })
       .catch(() => {})
 
-    const es = new EventSource('/api/stream')
-    es.onmessage = (ev) => {
-      let msg
-      try { msg = JSON.parse(ev.data) } catch { return }
-      absorb(msg)
-      if (msg.type === 'reading' && msg.data) setLatest(msg.data)
-      if (msg.type === 'outdoor') setOutdoorPulse((n) => n + 1)
-      listeners.current.forEach((fn) => fn(msg))
+    setConnection(navigator.onLine ? 'connecting' : 'offline')
+    const stream = new EventSource('/api/stream')
+    stream.onopen = () => setConnection('live')
+    stream.onmessage = (event) => {
+      let message
+      try { message = JSON.parse(event.data) } catch { return }
+      absorb(message)
     }
-    return () => { active = false; es.close() }
-  }, [absorb])
+    stream.onerror = () => {
+      setConnection(navigator.onLine ? 'reconnecting' : 'offline')
+    }
+    return () => {
+      active = false
+      stream.close()
+    }
+  }, [absorb, reconnectKey])
 
-  const subscribe = useCallback((fn) => {
-    listeners.current.add(fn)
-    return () => listeners.current.delete(fn)
+  useEffect(() => {
+    const onOnline = () => setReconnectKey((value) => value + 1)
+    const onOffline = () => setConnection('offline')
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [])
+
+  const reconnect = useCallback(() => {
+    setConnection(navigator.onLine ? 'connecting' : 'offline')
+    setReconnectKey((value) => value + 1)
+  }, [])
+
+  const subscribe = useCallback((listener) => {
+    listeners.current.add(listener)
+    return () => listeners.current.delete(listener)
   }, [])
 
   const value = useMemo(
-    () => ({ status, latest, summary, location, outdoorCurrent, outdoorPulse, subscribe }),
-    [status, latest, summary, location, outdoorCurrent, outdoorPulse, subscribe]
+    () => ({
+      status,
+      latest,
+      summary,
+      location,
+      outdoorCurrent,
+      outdoorPulse,
+      connection,
+      lastUpdated,
+      reconnect,
+      subscribe,
+    }),
+    [
+      status,
+      latest,
+      summary,
+      location,
+      outdoorCurrent,
+      outdoorPulse,
+      connection,
+      lastUpdated,
+      reconnect,
+      subscribe,
+    ],
   )
 
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>
 }
 
 export function useLive() {
-  const ctx = useContext(LiveContext)
-  if (!ctx) throw new Error('useLive must be used inside LiveProvider')
-  return ctx
+  const context = useContext(LiveContext)
+  if (!context) throw new Error('useLive must be used inside LiveProvider')
+  return context
 }

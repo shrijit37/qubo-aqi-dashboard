@@ -327,6 +327,19 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(proxied.status, 200)
 
+    async def test_origin_host_case_is_ignored(self):
+        await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
+        )
+        host = urlsplit(self.origin).netloc.upper()
+        mixed = await self.client.post(
+            "/api/location", json={"name": "home"},
+            headers={"Origin": f"http://{host}"},
+        )
+        self.assertEqual(mixed.status, 200)
+
     async def test_basic_auth_writes_do_not_need_origin(self):
         response = await self.client.post(
             "/api/location", json={"name": "script"},

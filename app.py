@@ -631,7 +631,7 @@ def same_origin_request(request: web.Request) -> bool:
     return (
         parsed.scheme in ("http", "https")
         and bool(parsed.netloc)
-        and parsed.netloc == request.host
+        and parsed.netloc.lower() == request.host.lower()
     )
 
 

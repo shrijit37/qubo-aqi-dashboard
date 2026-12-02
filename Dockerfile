@@ -7,6 +7,10 @@ RUN npm ci
 COPY index.html vite.config.js ./
 COPY public/ ./public/
 COPY src/ ./src/
+# Set the build arg APP_ENV=staging for stage.aqi.shrijit.tech so the footer
+# label matches the deployment. Defaults to production.
+ARG APP_ENV=production
+ENV APP_ENV=$APP_ENV
 RUN npm run build
 
 # ---- Stage 2: Python service serving the built app ----

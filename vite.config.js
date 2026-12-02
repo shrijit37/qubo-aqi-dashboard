@@ -55,6 +55,9 @@ const appCommit = process.env.GITHUB_SHA || process.env.VERCEL_GIT_COMMIT_SHA ||
 export default defineConfig({
   define: {
     __APP_COMMIT__: JSON.stringify(appCommit),
+    // Staging builds opt in with APP_ENV=staging; production must never claim
+    // to be a staging build just because it shares this branch's code.
+    __APP_ENV__: JSON.stringify(process.env.APP_ENV || 'production'),
   },
   plugins: [react(), pwaServiceWorker()],
   base: '/',

@@ -8,6 +8,7 @@ import { useStandalone } from '../hooks/useStandalone'
 import { band, category, isLive, statusText } from '../lib/format'
 
 const BUILD_COMMIT = __APP_COMMIT__
+const BUILD_ENV = __APP_ENV__
 
 function Brand() {
   return (
@@ -184,7 +185,7 @@ export default function Layout({ children }) {
         <footer className="site-footer">
           <span>Live over MQTT · stored in SQLite · works offline as an installed app</span>
           <span className="build-identity">
-            Staging build · <a
+            {BUILD_ENV === 'staging' ? 'Staging build' : 'Production build'} · <a
               href={BUILD_COMMIT !== 'unknown' ? `https://github.com/shrijit37/qubo-aqi-dashboard/commit/${BUILD_COMMIT}` : undefined}
               target="_blank"
               rel="noreferrer"

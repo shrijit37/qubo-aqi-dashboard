@@ -115,9 +115,6 @@ export default function Insights() {
   const ind = insights.indoor_summary_24h || {}
   const out = insights.outdoor_summary_24h || {}
   const peak = insights.peak_24h
-  const best = (insights.hourly_pattern || [])
-    .filter((x) => x.avg_pm25 != null)
-    .reduce((a, b) => (!a || b.avg_pm25 < a.avg_pm25 ? b : a), null)
   const days = insights.first_reading_at
     ? Math.max(1, Math.ceil((Date.now() - new Date(insights.first_reading_at)) / 86_400_000))
     : null
@@ -164,6 +161,14 @@ export default function Insights() {
       outBuckets[h].sum += r.pm25
       outBuckets[h].n += 1
     })
+    const indoorAverages = inBuckets.map((b) => (b.n ? b.sum / b.n : null))
+    // Derive this from the same local-hour buckets the heat map draws, not
+    // from the server's hourly_pattern (which is bucketed in UTC and would
+    // disagree with the highlighted cell for non-UTC users).
+    const bestHour = indoorAverages.reduce(
+      (best, avg, h) => (avg != null && (best == null || avg < indoorAverages[best]) ? h : best),
+      null,
+    )
     const build = (buckets) => buckets.map((b, h) => {
       const avg = b.n ? b.sum / b.n : null
       return (
@@ -177,7 +182,7 @@ export default function Insights() {
         </div>
       )
     })
-    return { indoor: build(inBuckets), outdoor: build(outBuckets) }
+    return { indoor: build(inBuckets), outdoor: build(outBuckets), bestHour }
   }, [indoorRows, outdoorRows])
 
   const tableRows = useMemo(() => {
@@ -236,7 +241,8 @@ export default function Insights() {
     {
       label: 'Cleanest hour', colSpan: 2,
       icon: <Icon><path d="M12 3a9 9 0 1 0 9 9" /><path d="M12 7v5l3 2" /></Icon>,
-      value: best ? `${String(best.hour).padStart(2, '0')}:00` : '—',
+      value: heat.bestHour == null ? '—' : `${String(heat.bestHour).padStart(2, '0')}:00`,
+      note: 'Local time · matches the heat map',
     },
     {
       label: 'Total readings', colSpan: 2,
@@ -375,7 +381,7 @@ export default function Insights() {
         <div className="panel-head">
           <div>
             <h3 className="panel-title">Hourly pattern</h3>
-            <div className="panel-sub">Average PM2.5 by hour of day, across all recorded data</div>
+            <div className="panel-sub">Average PM2.5 by hour of day, across the last 7 days</div>
           </div>
         </div>
         <div className="heat-row"><div className="heat-label">Indoor</div><div className="heat-cells">{heat.indoor}</div></div>

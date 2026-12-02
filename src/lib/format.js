@@ -100,10 +100,31 @@ export const fmtNum = (v) => (v == null ? '—' : typeof v === 'number' ? Number
 
 export const localHour = (ts) => new Date(ts * 1000).getHours()
 
+// AQI-based stops so the heat map reads like the rest of the app: good green,
+// moderate yellow, sensitive orange, unhealthy red, then purple. A raw PM2.5
+// hue scale never leaves green for everyday concentrations (it needed 270+
+// µg/m³ to turn red), which made every cell look identical.
+const HEAT_STOPS = [
+  [0, 145, 65, 32],
+  [50, 70, 75, 38],
+  [100, 38, 82, 42],
+  [150, 5, 78, 44],
+  [200, 320, 60, 40],
+  [300, 348, 58, 34],
+]
+
 export function heatColor(v) {
-  if (v == null) return '#1b2742'
-  const hue = Math.max(0, Math.min(150, 150 - v * 0.55))
-  return `hsl(${hue} 68% 42%)`
+  const aqi = pm25ToAqi(v)
+  if (aqi == null) return '#1b2742'
+  let i = 0
+  while (i < HEAT_STOPS.length - 2 && aqi > HEAT_STOPS[i + 1][0]) i += 1
+  const [a0, h0, s0, l0] = HEAT_STOPS[i]
+  const [a1, h1, s1, l1] = HEAT_STOPS[i + 1]
+  const t = Math.min(1, Math.max(0, (aqi - a0) / (a1 - a0)))
+  const h = Math.round(h0 + (h1 - h0) * t)
+  const s = Math.round(s0 + (s1 - s0) * t)
+  const l = Math.round(l0 + (l1 - l0) * t)
+  return `hsl(${h} ${s}% ${l}%)`
 }
 
 export function timeLabel(ts, opts = { hour: '2-digit', minute: '2-digit' }) {

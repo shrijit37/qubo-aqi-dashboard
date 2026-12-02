@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -569,12 +570,48 @@ def request_is_https(request: web.Request) -> bool:
 
 
 def same_origin_request(request: web.Request) -> bool:
-    """Reject cross-site form posts; scripts that omit Origin/Referer still work."""
-    source = request.headers.get("Origin") or request.headers.get("Referer")
-    if not source:
-        return True
-    parsed = urlsplit(source)
-    return parsed.scheme in ("http", "https") and parsed.netloc == request.host
+    """Require an explicit ``Origin`` that matches this deployment.
+
+    Browsers send ``Origin`` on every same-origin POST, so the in-app login and
+    sign-out keep working. A missing or spoofed ``Referer`` is never trusted,
+    and a caller that suppresses ``Origin`` is rejected instead of failing open.
+    """
+    origin = request.headers.get("Origin")
+    if not origin:
+        return False
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    expected_scheme = "https" if request_is_https(request) else "http"
+    return (
+        parsed.scheme == expected_scheme
+        and bool(parsed.netloc)
+        and parsed.netloc == request.host
+    )
+
+
+def client_address(request: web.Request) -> str:
+    """Rate-limit key that still works behind the bundled reverse proxy.
+
+    ``X-Forwarded-For`` is only trusted when the immediate peer is a private or
+    loopback address (the Docker/Traefik setup). A directly exposed deployment
+    keys on the real peer and cannot be spoofed into evading the limiter.
+    """
+    peer = request.remote or "unknown"
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        try:
+            trusted_peer = ipaddress.ip_address(peer).is_private or ipaddress.ip_address(
+                peer
+            ).is_loopback
+        except ValueError:
+            trusted_peer = False
+        if trusted_peer:
+            candidate = forwarded.split(",", 1)[0].strip()
+            if candidate:
+                return candidate
+    return peer
 
 
 def session_version(request: web.Request) -> int:
@@ -680,17 +717,21 @@ async def handle_auth_login(request: web.Request) -> web.Response:
         )
     if not auth_enabled():
         return web.json_response({"ok": True, "authenticated": True, "user": None})
-    address = request.remote or "unknown"
+    try:
+        body = await request.json()
+    except (ValueError, json.JSONDecodeError):
+        raise web.HTTPBadRequest(reason="Invalid JSON")
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(reason="Invalid JSON")
+    # Check and record the attempt without yielding to the event loop, so
+    # concurrent wrong-password posts cannot all slip past the limiter.
+    address = client_address(request)
     if login_rate_limited(address):
         return web.json_response(
             {"error": "rate_limited", "message": "Too many attempts. Try again in a few minutes."},
             status=429,
             headers={"Retry-After": str(LOGIN_WINDOW_SECONDS)},
         )
-    try:
-        body = await request.json()
-    except (ValueError, json.JSONDecodeError):
-        raise web.HTTPBadRequest(reason="Invalid JSON")
     username = str(body.get("username") or "").strip()
     password = str(body.get("password") or "")
     if not credentials_match(username, password):

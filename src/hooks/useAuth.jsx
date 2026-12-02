@@ -42,6 +42,9 @@ export function AuthProvider({ children }) {
   const refresh = useCallback(async () => {
     try {
       const data = await getAuthStatus()
+      // An authoritative "not signed in" (expired or revoked session) must not
+      // leave another user's readings behind on a shared device.
+      if (!data.authenticated) clearAppCache()
       persist({
         loading: false,
         authenticated: Boolean(data.authenticated),

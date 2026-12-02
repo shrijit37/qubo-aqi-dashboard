@@ -49,6 +49,7 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         application.router.add_get("/healthz", health)
         self.client = TestClient(TestServer(application))
         await self.client.start_server()
+        self.origin = str(self.client.make_url("/").origin())
 
     async def asyncTearDown(self):
         await self.client.close()
@@ -77,6 +78,7 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post(
             "/api/auth/login",
             json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
         )
         self.assertEqual(response.status, 200)
         cookie = response.cookies.get(SESSION_COOKIE)
@@ -95,6 +97,7 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post(
             "/api/auth/login",
             json={"username": "alice", "password": "wrong"},
+            headers={"Origin": self.origin},
         )
         self.assertEqual(response.status, 401)
         self.assertEqual((await response.json())["error"], "invalid_credentials")
@@ -104,26 +107,39 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         await self.client.post(
             "/api/auth/login",
             json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
         )
         self.assertEqual((await self.client.get("/api/private")).status, 200)
 
-        response = await self.client.post("/api/auth/logout")
+        response = await self.client.post(
+            "/api/auth/logout", headers={"Origin": self.origin}
+        )
         self.assertEqual(response.status, 200)
         cleared = response.cookies.get(SESSION_COOKIE)
         self.assertTrue(cleared is None or cleared["max-age"] == "0" or cleared.value == "")
         self.assertEqual((await self.client.get("/api/private")).status, 401)
 
     async def test_logout_requires_a_session(self):
-        response = await self.client.post("/api/auth/logout")
+        response = await self.client.post(
+            "/api/auth/logout", headers={"Origin": self.origin}
+        )
         self.assertEqual(response.status, 401)
 
     async def test_logout_revokes_a_copied_token(self):
         login = await self.client.post(
             "/api/auth/login",
             json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
         )
         token = login.cookies[SESSION_COOKIE].value
-        self.assertEqual((await self.client.post("/api/auth/logout")).status, 200)
+        self.assertEqual(
+            (
+                await self.client.post(
+                    "/api/auth/logout", headers={"Origin": self.origin}
+                )
+            ).status,
+            200,
+        )
         replay = await self.client.get(
             "/api/private", headers={"Cookie": f"{SESSION_COOKIE}={token}"}
         )
@@ -141,6 +157,7 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         await self.client.post(
             "/api/auth/login",
             json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
         )
         response = await self.client.post(
             "/api/auth/logout",
@@ -158,6 +175,29 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status, 403)
         self.assertIsNone(response.cookies.get(SESSION_COOKIE))
+
+    async def test_login_and_logout_require_an_origin(self):
+        missing = await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+        )
+        self.assertEqual(missing.status, 403)
+        await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
+        )
+        logout = await self.client.post("/api/auth/logout")
+        self.assertEqual(logout.status, 403)
+        self.assertEqual((await self.client.get("/api/private")).status, 200)
+
+    async def test_login_rejects_non_object_json(self):
+        response = await self.client.post(
+            "/api/auth/login",
+            data="[]",
+            headers={"Origin": self.origin, "Content-Type": "application/json"},
+        )
+        self.assertEqual(response.status, 400)
 
     async def test_stream_keeps_no_transform_cache_header(self):
         response = await self.client.get(
@@ -188,11 +228,13 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.client.post(
                     "/api/auth/login",
                     json={"username": "alice", "password": "wrong"},
+                    headers={"Origin": self.origin},
                 )
                 self.assertEqual(response.status, 401)
             blocked = await self.client.post(
                 "/api/auth/login",
                 json={"username": "alice", "password": "correct horse"},
+                headers={"Origin": self.origin},
             )
             self.assertEqual(blocked.status, 429)
 
@@ -200,6 +242,21 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/assets/app.js")
         self.assertEqual(response.status, 200)
         self.assertEqual(response.headers["Cache-Control"], "public, max-age=31536000, immutable")
+
+
+class ClientAddressTests(unittest.TestCase):
+    class Request:
+        def __init__(self, remote, forwarded=None):
+            self.remote = remote
+            self.headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+
+    def test_trusts_forwarded_for_from_private_proxy(self):
+        request = self.Request("172.18.0.1", "203.0.113.9, 10.0.0.1")
+        self.assertEqual(dashboard.client_address(request), "203.0.113.9")
+
+    def test_ignores_forwarded_for_from_public_peer(self):
+        request = self.Request("8.8.8.8", "198.51.100.7")
+        self.assertEqual(dashboard.client_address(request), "8.8.8.8")
 
 
 class SecretStore:

@@ -9,6 +9,7 @@ import LocationModal from '../components/LocationModal'
 import StatBento from '../components/StatBento'
 
 const INSIGHTS_CACHE = 'insights'
+const MAX_CACHED_ROWS = 2000
 
 const HOURS = [6, 24, 168]
 
@@ -50,8 +51,8 @@ export default function Insights() {
       writeCache(INSIGHTS_CACHE, {
         insights: ins,
         outdoor: out,
-        indoorRows: hist.readings || [],
-        outdoorRows: out.rows || [],
+        indoorRows: (hist.readings || []).slice(-MAX_CACHED_ROWS),
+        outdoorRows: (out.rows || []).slice(-MAX_CACHED_ROWS),
         latest: latest.latest || null,
       })
     } catch (error) {

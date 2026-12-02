@@ -86,8 +86,16 @@ self.addEventListener('activate', (event) => {
 })
 
 self.addEventListener('message', (event) => {
-  if (event.origin && event.origin !== self.location.origin) return
-  if (event.source?.url && !event.source.url.startsWith(self.location.origin)) return
+  // Only the page that controls this worker may ask it to activate. Compare
+  // the parsed sender origin exactly; event.origin is empty for SW messages.
+  if (!event.source || typeof event.source.url !== 'string') return
+  let senderOrigin
+  try {
+    senderOrigin = new URL(event.source.url).origin
+  } catch {
+    return
+  }
+  if (senderOrigin !== self.location.origin) return
   if (!event.data || event.data.type !== 'SKIP_WAITING') return
   self.skipWaiting()
 })

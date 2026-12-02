@@ -57,8 +57,9 @@ export function LiveProvider({ children }) {
     if (data.type === 'outdoor') setOutdoorPulse((value) => value + 1)
 
     setConnection('live')
+    // Keepalive pings and outdoor-only events carry no new reading, so they
+    // must not make the offline banner claim the cache is fresher than it is.
     if (Object.keys(patch).length) commit(patch)
-    else setLastUpdated(Date.now())
     listeners.current.forEach((listener) => {
       try { listener(data) } catch { /* a listener must not break the stream */ }
     })

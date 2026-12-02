@@ -213,6 +213,13 @@ td.num { font-variant-numeric: tabular-nums; font-weight: 650; color: #fff; }
   .topbar { align-items: flex-start; }
   .nav { order: 3; width: 100%; justify-content: space-between; }
   .nav a { flex: 1; text-align: center; }
+  /* Let the flowing dither show through more on small screens */
+  .card { background: rgba(16, 26, 48, .66); backdrop-filter: blur(9px); }
+  .bg-veil {
+    background:
+      radial-gradient(1000px 620px at 50% -15%, rgba(8, 13, 24, .02), rgba(8, 13, 24, .38) 82%),
+      linear-gradient(180deg, rgba(8, 13, 24, .03), rgba(8, 13, 24, .28));
+  }
 }
 @media (max-width: 900px) { .grid6 { grid-template-columns: repeat(3, 1fr); } .compare { grid-template-columns: 1fr; } }
 @media (max-width: 560px) { .grid6 { grid-template-columns: repeat(2, 1fr); } .page-head h2 { font-size: 22px; } }

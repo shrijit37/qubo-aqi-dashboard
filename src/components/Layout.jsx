@@ -47,16 +47,16 @@ export default function Layout({ children }) {
           palette={['#08111f', '#0d2036', '#12344f', '#0e4152', '#155269']}
           waveColor="#38bdf8"
           pixelSize={3}
-          waveSpeed={0.035}
-          waveFrequency={2.6}
-          waveAmplitude={0.32}
-          scale={1.35}
-          contrast={1.12}
-          brightness={0.04}
+          waveSpeed={0.14}
+          waveFrequency={2.4}
+          waveAmplitude={0.5}
+          scale={0.95}
+          contrast={1.35}
+          brightness={0.06}
           ditherMode="bayer"
           mouseEffect="reveal"
-          mouseRadius={0.55}
-          mouseStrength={0.65}
+          mouseRadius={0.7}
+          mouseStrength={0.8}
           trail={0.45}
           clickRipple
           intro

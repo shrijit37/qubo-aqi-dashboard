@@ -238,6 +238,20 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(blocked.status, 429)
 
+    async def test_basic_auth_is_rate_limited(self):
+        with patch("app.LOGIN_MAX_FAILURES", 2):
+            for _ in range(2):
+                wrong = await self.client.get(
+                    "/api/private",
+                    headers={"Authorization": encode_basic_auth("alice", "nope")},
+                )
+                self.assertEqual(wrong.status, 401)
+            blocked = await self.client.get(
+                "/api/private",
+                headers={"Authorization": encode_basic_auth("alice", "correct horse")},
+            )
+            self.assertEqual(blocked.status, 401)
+
     async def test_hashed_assets_are_immutable(self):
         response = await self.client.get("/assets/app.js")
         self.assertEqual(response.status, 200)
@@ -252,7 +266,7 @@ class ClientAddressTests(unittest.TestCase):
 
     def test_trusts_forwarded_for_from_private_proxy(self):
         request = self.Request("172.18.0.1", "203.0.113.9, 10.0.0.1")
-        self.assertEqual(dashboard.client_address(request), "203.0.113.9")
+        self.assertEqual(dashboard.client_address(request), "10.0.0.1")
 
     def test_ignores_forwarded_for_from_public_peer(self):
         request = self.Request("8.8.8.8", "198.51.100.7")

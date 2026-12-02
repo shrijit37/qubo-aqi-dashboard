@@ -608,7 +608,9 @@ def client_address(request: web.Request) -> str:
         except ValueError:
             trusted_peer = False
         if trusted_peer:
-            candidate = forwarded.split(",", 1)[0].strip()
+            # Traefik appends the real peer to any client-supplied value, so the
+            # last hop is the one we trust; the leftmost entry is spoofable.
+            candidate = forwarded.rsplit(",", 1)[-1].strip()
             if candidate:
                 return candidate
     return peer
@@ -624,8 +626,18 @@ def session_version(request: web.Request) -> int:
 
 def current_session(request: web.Request) -> dict[str, Any] | None:
     """Accept either the persistent session cookie or legacy Basic auth."""
-    if basic_token_matches(request.headers.get("Authorization", "")):
-        return {"sub": os.getenv("AQI_USERNAME"), "basic": True}
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Basic "):
+        # Scripts use Basic auth, so it needs the same brute-force accounting
+        # as the JSON login instead of being an unlimited guessing oracle.
+        address = client_address(request)
+        if login_rate_limited(address):
+            return None
+        if basic_token_matches(authorization):
+            _LOGIN_FAILURES.pop(address, None)
+            return {"sub": os.getenv("AQI_USERNAME"), "basic": True}
+        note_login_failure(address)
+        return None
     payload = verify_session_token(
         request.cookies.get(SESSION_COOKIE),
         min_version=session_version(request),

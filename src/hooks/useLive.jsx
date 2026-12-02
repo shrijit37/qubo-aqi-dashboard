@@ -70,21 +70,24 @@ export function LiveProvider({ children }) {
       if (nextOutdoor) { setOutdoorCurrent(nextOutdoor); patch.outdoorCurrent = nextOutdoor }
     }
 
-    if ((data.type === 'reading' || data.type === 'state') && data.data) {
+    // Only a real reading event (or the initial /api/latest fetch) is a new
+    // sample. A `state` poll re-sends the *same* row with a fresh status, so it
+    // must not refresh the reading timestamp or change connection freshness.
+    const isReading = data.type === 'reading' || (!data.type && Boolean(data.latest))
+    if (isReading && data.data) {
       setLatest(data.data)
       patch.latest = data.data
     }
     if (data.type === 'outdoor') setOutdoorPulse((value) => value + 1)
 
-    // Only a *fresh* real reading may claim a live connection. Opening the
-    // stream, receiving keepalives, or replaying an old snapshot/state must not
-    // hide the cached-data markers while the readings themselves are stale.
-    const stamp = readingTime(data)
-    if (patch.latest) {
-      const fresh = stamp != null && Date.now() - stamp <= STALE_READING_MS
-      setConnection((current) => (fresh ? 'live' : current === 'live' ? 'reconnecting' : current))
+    if (Object.keys(patch).length) {
+      const stamp = isReading ? readingTime(data) : null
+      if (isReading && stamp != null) {
+        const fresh = Date.now() - stamp <= STALE_READING_MS
+        setConnection((current) => (fresh ? 'live' : current === 'live' ? 'reconnecting' : current))
+      }
+      commit(patch, stamp)
     }
-    if (Object.keys(patch).length) commit(patch, stamp)
     listeners.current.forEach((listener) => {
       try { listener(data) } catch { /* a listener must not break the stream */ }
     })

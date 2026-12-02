@@ -26,6 +26,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, web
 from qubopy import QuboAuth, QuboClient, QuboMqttEvent, QuboMqttListener
@@ -566,6 +567,15 @@ def request_is_https(request: web.Request) -> bool:
     return forwarded == "https"
 
 
+def same_origin_request(request: web.Request) -> bool:
+    """Reject cross-site form posts; scripts that omit Origin/Referer still work."""
+    source = request.headers.get("Origin") or request.headers.get("Referer")
+    if not source:
+        return True
+    parsed = urlsplit(source)
+    return parsed.scheme in ("http", "https") and parsed.netloc == request.host
+
+
 def current_session(request: web.Request) -> dict[str, Any] | None:
     """Accept either the persistent session cookie or legacy Basic auth."""
     if basic_token_matches(request.headers.get("Authorization", "")):
@@ -649,6 +659,12 @@ async def handle_auth_status(request: web.Request) -> web.Response:
 
 
 async def handle_auth_login(request: web.Request) -> web.Response:
+    if not same_origin_request(request):
+        return web.json_response(
+            {"error": "invalid_origin", "message": "Cross-site login is not allowed."},
+            status=403,
+            headers={"Cache-Control": "no-store"},
+        )
     if not auth_enabled():
         return web.json_response({"ok": True, "authenticated": True, "user": None})
     address = request.remote or "unknown"
@@ -686,6 +702,20 @@ async def handle_auth_login(request: web.Request) -> web.Response:
 
 
 async def handle_auth_logout(request: web.Request) -> web.Response:
+    # Logout is state-changing, so require a same-origin caller and a real
+    # session. This stops a cross-site form from clearing the cookie.
+    if not same_origin_request(request):
+        return web.json_response(
+            {"error": "invalid_origin", "message": "Cross-site logout is not allowed."},
+            status=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    if auth_enabled() and not current_session(request):
+        return web.json_response(
+            {"error": "auth_required", "message": "Sign in to continue."},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
     response = web.json_response({"ok": True, "authenticated": False})
     response.del_cookie(SESSION_COOKIE, path="/")
     return response
@@ -707,7 +737,7 @@ async def add_security_headers(request: web.Request, response: web.StreamRespons
         )
 
     path = request.path
-    if path.startswith("/api/"):
+    if path.startswith("/api/") and path != "/api/stream":
         headers["Cache-Control"] = "private, no-store"
     elif path.startswith("/assets/"):
         headers["Cache-Control"] = "public, max-age=31536000, immutable"

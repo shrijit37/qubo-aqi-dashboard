@@ -17,18 +17,36 @@ import binascii
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from typing import Any
 
+LOG = logging.getLogger("aqi")
 SESSION_COOKIE = "aqi_session"
 DEFAULT_SESSION_DAYS = 30
 MAX_SESSION_DAYS = 365
+_PARTIAL_CONFIG_WARNED = False
 
 
 def auth_enabled() -> bool:
-    """Authentication is on only when both credentials are configured."""
-    return bool(os.getenv("AQI_USERNAME") and os.getenv("AQI_PASSWORD"))
+    """Authentication is on when both credentials are configured.
+
+    A half-configured deployment (only one of the two variables present) fails
+    closed and keeps the API protected instead of silently exposing it.
+    """
+    global _PARTIAL_CONFIG_WARNED
+    user = os.getenv("AQI_USERNAME")
+    password = os.getenv("AQI_PASSWORD")
+    if bool(user) != bool(password):
+        if not _PARTIAL_CONFIG_WARNED:
+            LOG.error(
+                "AQI_USERNAME and AQI_PASSWORD must both be set; "
+                "refusing to expose the private API"
+            )
+            _PARTIAL_CONFIG_WARNED = True
+        return True
+    return bool(user and password)
 
 
 def session_days() -> int:

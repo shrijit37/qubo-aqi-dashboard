@@ -51,6 +51,8 @@ export default function Layout({ children }) {
   const location = useLocation()
   const [installEvent, setInstallEvent] = useState(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [logoutBusy, setLogoutBusy] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
   const menuRef = useRef(null)
   const pm = latest?.pm25 ?? null
   const airColor = category(pm).color
@@ -104,6 +106,23 @@ export default function Layout({ children }) {
     setInstallEvent(null)
   }
 
+  const signOut = async () => {
+    if (logoutBusy) return
+    setLogoutError('')
+    setLogoutBusy(true)
+    try {
+      await logout()
+      setMenuOpen(false)
+    } catch (error) {
+      setLogoutError(
+        error?.message || 'Could not sign out. Check your connection and try again.',
+      )
+      setMenuOpen(true)
+    } finally {
+      setLogoutBusy(false)
+    }
+  }
+
   return (
     <div className={`app-shell${standalone ? ' is-standalone' : ''}`}>
       <div className={`bg-layer band-${band(pm)}`} aria-hidden="true">
@@ -133,7 +152,10 @@ export default function Layout({ children }) {
                 className="avatar"
                 aria-label="Account menu"
                 aria-expanded={menuOpen}
-                onClick={() => setMenuOpen((value) => !value)}
+                onClick={() => {
+                  setLogoutError('')
+                  setMenuOpen((value) => !value)
+                }}
               >
                 {(user || 'A').slice(0, 1).toUpperCase()}
               </button>
@@ -148,13 +170,17 @@ export default function Layout({ children }) {
                       Install app
                     </button>
                   )}
+                  {logoutError && (
+                    <div className="user-menu__error" role="alert">{logoutError}</div>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
                     className="user-menu__danger"
-                    onClick={async () => { setMenuOpen(false); await logout() }}
+                    onClick={signOut}
+                    disabled={logoutBusy}
                   >
-                    Sign out
+                    {logoutBusy ? 'Signing out…' : 'Sign out'}
                   </button>
                 </div>
               )}

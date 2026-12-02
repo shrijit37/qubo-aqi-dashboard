@@ -130,6 +130,11 @@ h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; }
 }
 .user-menu button:hover { background: #1a2a4a; }
 .user-menu .user-menu__danger { color: #fca5a5; }
+.user-menu__error {
+  margin: 4px 4px 7px; padding: 8px 9px; border-radius: 8px;
+  border: 1px solid #ef444455; background: #2a1010; color: #fecaca;
+  font-size: 11px; line-height: 1.4;
+}
 
 /* Offline / update notices */
 .offline-banner {

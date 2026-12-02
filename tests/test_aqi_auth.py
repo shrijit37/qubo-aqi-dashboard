@@ -52,6 +52,11 @@ class SessionTokenTests(unittest.TestCase):
 class CredentialTests(unittest.TestCase):
     def test_auth_requires_both_values(self):
         with patch.dict(os.environ, {"AQI_USERNAME": "alice"}, clear=True):
+            # A half-configured deployment fails closed instead of exposing the API.
+            self.assertTrue(auth_enabled())
+        with patch.dict(os.environ, {"AQI_PASSWORD": "secret"}, clear=True):
+            self.assertTrue(auth_enabled())
+        with patch.dict(os.environ, {}, clear=True):
             self.assertFalse(auth_enabled())
         with patch.dict(os.environ, CREDENTIALS, clear=True):
             self.assertTrue(auth_enabled())

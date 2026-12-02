@@ -113,19 +113,20 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     try {
       await logoutRequest()
-    } catch {
-      // Even if the network call fails, clear local state and cached readings.
-    } finally {
-      clearAppCache()
-      setState({
-        loading: false,
-        authenticated: false,
-        authEnabled: true,
-        user: null,
-        expiresAt: null,
-        sessionDays: null,
-      })
+    } catch (error) {
+      // A 401 means the session is already gone, so clearing locally is safe.
+      // A network failure must not pretend the HttpOnly cookie was revoked.
+      if (!(error instanceof AuthError)) throw error
     }
+    clearAppCache()
+    setState({
+      loading: false,
+      authenticated: false,
+      authEnabled: true,
+      user: null,
+      expiresAt: null,
+      sessionDays: null,
+    })
   }, [])
 
   const value = useMemo(

@@ -23,6 +23,10 @@ async def asset(request):
     return web.Response(text="js")
 
 
+async def stream(request):
+    return web.Response(text="", headers={"Cache-Control": "no-cache, no-transform"})
+
+
 class AuthApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.env = patch.dict(os.environ, CREDENTIALS, clear=True)
@@ -37,6 +41,7 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         application.router.add_post("/api/auth/login", dashboard.handle_auth_login)
         application.router.add_post("/api/auth/logout", dashboard.handle_auth_logout)
         application.router.add_get("/assets/app.js", asset)
+        application.router.add_get("/api/stream", stream)
         self.client = TestClient(TestServer(application))
         await self.client.start_server()
 
@@ -102,6 +107,40 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         cleared = response.cookies.get(SESSION_COOKIE)
         self.assertTrue(cleared is None or cleared["max-age"] == "0" or cleared.value == "")
         self.assertEqual((await self.client.get("/api/private")).status, 401)
+
+    async def test_logout_requires_a_session(self):
+        response = await self.client.post("/api/auth/logout")
+        self.assertEqual(response.status, 401)
+
+    async def test_logout_rejects_cross_origin_and_keeps_session(self):
+        await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+        )
+        response = await self.client.post(
+            "/api/auth/logout",
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(response.status, 403)
+        self.assertEqual((await response.json())["error"], "invalid_origin")
+        self.assertEqual((await self.client.get("/api/private")).status, 200)
+
+    async def test_login_rejects_cross_origin(self):
+        response = await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(response.status, 403)
+        self.assertIsNone(response.cookies.get(SESSION_COOKIE))
+
+    async def test_stream_keeps_no_transform_cache_header(self):
+        response = await self.client.get(
+            "/api/stream",
+            headers={"Authorization": encode_basic_auth("alice", "correct horse")},
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-cache, no-transform")
 
     async def test_legacy_basic_auth_still_works(self):
         response = await self.client.get(

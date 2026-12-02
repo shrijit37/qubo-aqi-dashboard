@@ -86,7 +86,10 @@ self.addEventListener('activate', (event) => {
 })
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting()
+  if (event.origin && event.origin !== self.location.origin) return
+  if (event.source?.url && !event.source.url.startsWith(self.location.origin)) return
+  if (!event.data || event.data.type !== 'SKIP_WAITING') return
+  self.skipWaiting()
 })
 
 self.addEventListener('fetch', (event) => {

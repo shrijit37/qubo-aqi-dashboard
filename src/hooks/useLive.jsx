@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { getLatest, notifySessionExpired } from '../lib/api'
+import { getAuthStatus, getLatest, notifySessionExpired } from '../lib/api'
 import { readCachedValue, writeCache } from '../lib/cache'
 
 const LiveContext = createContext(null)
@@ -120,6 +120,15 @@ export function LiveProvider({ children }) {
     }
     stream.onerror = () => {
       setConnection(navigator.onLine ? 'reconnecting' : 'offline')
+      // EventSource does not expose the HTTP status of a failed handshake. A
+      // 401 from auth_middleware stops retries forever, so check the session
+      // explicitly: a genuine expiry/revocation must reach the login screen
+      // instead of leaving cached readings under a reconnecting banner.
+      if (navigator.onLine) {
+        getAuthStatus()
+          .then((data) => { if (data && data.authenticated === false) notifySessionExpired() })
+          .catch(() => { /* network failure: keep the last known session */ })
+      }
     }
     return () => {
       active.current = false

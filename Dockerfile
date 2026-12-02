@@ -7,10 +7,12 @@ RUN npm ci
 COPY index.html vite.config.js ./
 COPY public/ ./public/
 COPY src/ ./src/
-# Set the build arg APP_ENV=staging for stage.aqi.shrijit.tech so the footer
-# label matches the deployment. Defaults to production.
+# Build args let Coolify identify the deployment in the footer. APP_COMMIT is
+# empty by default so the Vite config can fall back to CI-provided commit vars.
 ARG APP_ENV=production
+ARG APP_COMMIT=""
 ENV APP_ENV=$APP_ENV
+ENV APP_COMMIT=$APP_COMMIT
 RUN npm run build
 
 # ---- Stage 2: Python service serving the built app ----

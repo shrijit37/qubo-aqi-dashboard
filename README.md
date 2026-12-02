@@ -96,9 +96,9 @@ production on its own application/database and staging on its own `/data`
 volume and credentials so staging experiments never write into production
 readings.
 
-Set the Docker **build arg** `APP_ENV=staging` on the staging application so its
-footer says `Staging build · <commit>`; production builds default to
-`Production build`.
+Set the Docker **build args** `APP_ENV=staging` and `APP_COMMIT=<deployed sha>`
+on the staging application so its footer says `Staging build · <commit>`;
+production builds default to `Production build`.
 
 Configure the workflow with two repository secrets:
 
@@ -168,7 +168,8 @@ image, so production needs only one container.
 | `AQI_SESSION_DAYS` | `30` | How long an installed PWA stays signed in |
 | `AQI_SESSION_SECRET` | generated | Cookie signing key; generated once and stored in the database when unset. Rotate it to revoke every session |
 | `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For`/`X-Forwarded-Proto` may be trusted (e.g. `172.18.0.0/16`). Private peers are **not** trusted implicitly; set this when behind a reverse proxy, especially when it terminates TLS |
-| `APP_ENV` (build arg) | `production` | Set to `staging` in the Docker build for `stage.aqi.shrijit.tech` so the footer identifies a staging build and shows its Git commit; production builds never claim to be staging |
+| `APP_ENV` (build arg) | `production` | Set to `staging` in the Docker build for `stage.aqi.shrijit.tech` so the footer identifies a staging build; production builds never claim to be staging |
+| `APP_COMMIT` (build arg) | — | Git SHA shown in the footer. Pass the deployed commit from CI/Coolify; Vite falls back to `GITHUB_SHA`/`SOURCE_COMMIT`/`GIT_COMMIT` or local git metadata |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 Sign-out also closes any already-open `/api/stream` connection: the stream

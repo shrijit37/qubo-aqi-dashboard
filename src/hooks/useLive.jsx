@@ -93,6 +93,17 @@ export function LiveProvider({ children }) {
     })
   }, [commit])
 
+  // A quiet stream is not a live reading. Age the cached data on a timer too,
+  // so the badges and top bar stop claiming Live even if no SSE packet arrives.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!lastUpdated || Date.now() - lastUpdated > STALE_READING_MS) {
+        setConnection((current) => (current === 'live' ? 'reconnecting' : current))
+      }
+    }, 15_000)
+    return () => clearInterval(timer)
+  }, [lastUpdated])
+
   useEffect(() => {
     const stop = onUnauthorized(() => {
       // Sign-out clears the cache first; deactivate immediately so an SSE

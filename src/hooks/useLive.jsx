@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { getLatest } from '../lib/api'
+import { getLatest, notifySessionExpired } from '../lib/api'
 import { readCachedValue, writeCache } from '../lib/cache'
 
 const LiveContext = createContext(null)
@@ -49,6 +49,9 @@ export function LiveProvider({ children }) {
 
   const absorb = useCallback((data) => {
     if (!data || typeof data !== 'object') return
+    // Terminal session events are handled by the stream listener, never here:
+    // absorbing one would mark an already-dead session as live.
+    if (data.type === 'session_expired') return
     const source = data.status && typeof data.status === 'object' ? data.status : data
     const patch = {}
 
@@ -95,6 +98,13 @@ export function LiveProvider({ children }) {
     stream.onmessage = (event) => {
       let message
       try { message = JSON.parse(event.data) } catch { return }
+      if (message?.type === 'session_expired') {
+        // The server closed this stream after sign-out/expiry. Route it to the
+        // auth layer so AuthGate shows the login screen instead of stale data.
+        stream.close()
+        notifySessionExpired()
+        return
+      }
       absorb(message)
     }
     stream.onerror = () => {

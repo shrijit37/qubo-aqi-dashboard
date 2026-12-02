@@ -25,7 +25,11 @@ indoor-vs-outdoor insights.
   both are absent the API also stays closed unless `AQI_AUTH_DISABLED=1` is set
   for local development. Signing out also advances a server-side revocation
   generation, so a copied cookie stops working immediately (every device is
-  signed out, which is fine for this single-user app).
+  signed out, which is fine for this single-user app). Every cookie-authenticated
+  write (not just login/sign-out) requires an exact same-origin `Origin`;
+  Basic-auth scripts are exempt because they never receive cookies. Login and
+  Basic failures share a per-address, per-account throttle map, so guesses for
+  one account cannot consume another account's bucket.
 
 ## Frontend
 
@@ -161,7 +165,9 @@ image, so production needs only one container.
 
 Sign-out also closes any already-open `/api/stream` connection: the stream
 revalidates the session on each loop, so expiry or server-side revocation cannot
-leave a live feed running after a user signs out on another device.
+leave a live feed running after a user signs out on another device. The client
+handles the terminal `session_expired` event by ending the stream and showing
+the login screen, so cached readings are never presented as live afterwards.
 
 The dashboard is read-only; it never sends control commands to the purifier
 other than the harmless `aqiRefresh` sampling prompt.

@@ -37,6 +37,7 @@ from qubopy.devices import QuboAirPurifier
 from aqi_auth import (
     SESSION_COOKIE,
     auth_enabled,
+    basic_auth_username,
     basic_token_matches,
     create_session_token,
     credentials_match,
@@ -650,13 +651,15 @@ def current_session(request: web.Request) -> dict[str, Any] | None:
     if authorization.startswith("Basic "):
         # Scripts use Basic auth, so it needs the same brute-force accounting
         # as the JSON login instead of being an unlimited guessing oracle.
-        address = client_address(request)
-        if login_rate_limited(address):
+        # Keying by account as well means failures for one login cannot lock
+        # out every user behind a shared reverse-proxy peer.
+        key = failure_key(client_address(request), basic_auth_username(authorization))
+        if login_rate_limited(key):
             return None
         if basic_token_matches(authorization):
-            _LOGIN_FAILURES.pop(address, None)
+            _LOGIN_FAILURES.pop(key, None)
             return {"sub": os.getenv("AQI_USERNAME"), "basic": True}
-        note_login_failure(address)
+        note_login_failure(key)
         return None
     payload = verify_session_token(
         request.cookies.get(SESSION_COOKIE),
@@ -665,6 +668,11 @@ def current_session(request: web.Request) -> dict[str, Any] | None:
     if payload and payload.get("sub") == os.getenv("AQI_USERNAME"):
         return payload
     return None
+
+
+def failure_key(address: str, username: str | None) -> str:
+    """Per-address, per-account throttle key (unknown accounts share a bucket)."""
+    return f"{address}|{username or '*'}"
 
 
 def _prune_login_failures(now: float) -> None:
@@ -718,13 +726,27 @@ async def auth_middleware(request: web.Request, handler: Any) -> web.StreamRespo
     protected = path.startswith("/api/") or path == "/healthz"
     if not protected or path.startswith("/api/auth/"):
         return await handler(request)
-    if current_session(request):
-        return await handler(request)
-    return web.json_response(
-        {"error": "auth_required", "message": "Sign in to continue."},
-        status=401,
-        headers={"Cache-Control": "no-store"},
-    )
+    session = current_session(request)
+    if not session:
+        return web.json_response(
+            {"error": "auth_required", "message": "Sign in to continue."},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
+    # Browsers attach the session cookie automatically, so every cookie-authenticated
+    # write needs an explicit same-origin check (SameSite alone is not enough).
+    # Basic-auth clients do not get cookies from the browser and keep working.
+    if (
+        request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and not session.get("basic")
+        and not same_origin_request(request)
+    ):
+        return web.json_response(
+            {"error": "invalid_origin", "message": "Cross-site requests are not allowed."},
+            status=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    return await handler(request)
 
 
 async def handle_auth_status(request: web.Request) -> web.Response:
@@ -763,24 +785,24 @@ async def handle_auth_login(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(reason="Invalid JSON")
     # Check and record the attempt without yielding to the event loop, so
     # concurrent wrong-password posts cannot all slip past the limiter.
-    address = client_address(request)
-    if login_rate_limited(address):
+    username = str(body.get("username") or "").strip()
+    password = str(body.get("password") or "")
+    key = failure_key(client_address(request), username)
+    if login_rate_limited(key):
         return web.json_response(
             {"error": "rate_limited", "message": "Too many attempts. Try again in a few minutes."},
             status=429,
             headers={"Retry-After": str(LOGIN_WINDOW_SECONDS)},
         )
-    username = str(body.get("username") or "").strip()
-    password = str(body.get("password") or "")
     if not credentials_match(username, password):
-        note_login_failure(address)
+        note_login_failure(key)
         await asyncio.sleep(0.2)
         return web.json_response(
             {"error": "invalid_credentials", "message": "Incorrect username or password."},
             status=401,
             headers={"Cache-Control": "no-store"},
         )
-    _LOGIN_FAILURES.pop(address, None)
+    _LOGIN_FAILURES.pop(key, None)
     token, expires_at = create_session_token(
         username, version=session_version(request)
     )

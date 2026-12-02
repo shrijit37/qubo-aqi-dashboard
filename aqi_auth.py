@@ -186,13 +186,24 @@ def credentials_match(username: str, password: str) -> bool:
     return user_ok and password_ok
 
 
+def basic_auth_username(header: str) -> str | None:
+    """Username carried by a Basic header, for per-account throttling."""
+    if not header.startswith("Basic "):
+        return None
+    try:
+        decoded = base64.b64decode(header[6:]).decode("utf-8")
+    except (ValueError, UnicodeDecodeError, binascii.Error):
+        return None
+    return decoded.partition(":")[0] or None
+
+
 def basic_token_matches(header: str) -> bool:
     """Validate an ``Authorization: Basic ...`` header, if present."""
     if not header.startswith("Basic "):
         return False
     try:
         decoded = base64.b64decode(header[6:]).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, binascii.Error):
         return False
     username, _, password = decoded.partition(":")
     return credentials_match(username, password)

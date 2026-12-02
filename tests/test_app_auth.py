@@ -34,6 +34,10 @@ async def health(request):
     return web.json_response({"ok": True})
 
 
+async def location(request):
+    return web.json_response({"ok": True})
+
+
 class AuthApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.env = patch.dict(os.environ, CREDENTIALS, clear=True)
@@ -50,6 +54,7 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         application.router.add_get("/assets/app.js", asset)
         application.router.add_get("/api/stream", stream)
         application.router.add_get("/healthz", health)
+        application.router.add_post("/api/location", location)
         self.client = TestClient(TestServer(application))
         await self.client.start_server()
         self.origin = str(self.client.make_url("/").origin())
@@ -254,6 +259,67 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
                 headers={"Authorization": encode_basic_auth("alice", "correct horse")},
             )
             self.assertEqual(blocked.status, 401)
+
+    async def test_cookie_authenticated_writes_require_same_origin(self):
+        await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
+        )
+        foreign = await self.client.post(
+            "/api/location", json={"name": "elsewhere"},
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(foreign.status, 403)
+        self.assertEqual((await foreign.json())["error"], "invalid_origin")
+        no_origin = await self.client.post("/api/location", json={"name": "elsewhere"})
+        self.assertEqual(no_origin.status, 403)
+        good = await self.client.post(
+            "/api/location", json={"name": "home"},
+            headers={"Origin": self.origin},
+        )
+        self.assertEqual(good.status, 200)
+
+    async def test_basic_auth_writes_do_not_need_origin(self):
+        response = await self.client.post(
+            "/api/location", json={"name": "script"},
+            headers={"Authorization": encode_basic_auth("alice", "correct horse")},
+        )
+        self.assertEqual(response.status, 200)
+
+    async def test_spoofed_forwarded_for_cannot_evade_or_reset_bucket(self):
+        with patch("app.LOGIN_MAX_FAILURES", 2), patch("app.asyncio.sleep", new=AsyncMock()):
+            for index in range(2):
+                wrong = await self.client.post(
+                    "/api/auth/login",
+                    json={"username": "alice", "password": "wrong"},
+                    headers={
+                        "Origin": self.origin,
+                        "X-Forwarded-For": f"198.51.100.{index}",
+                    },
+                )
+                self.assertEqual(wrong.status, 401)
+            blocked = await self.client.post(
+                "/api/auth/login",
+                json={"username": "alice", "password": "correct horse"},
+                headers={"Origin": self.origin, "X-Forwarded-For": "203.0.113.9"},
+            )
+            self.assertEqual(blocked.status, 429)
+
+    async def test_one_accounts_failures_do_not_lock_another(self):
+        with patch("app.LOGIN_MAX_FAILURES", 2), patch("app.asyncio.sleep", new=AsyncMock()):
+            for _ in range(2):
+                await self.client.post(
+                    "/api/auth/login",
+                    json={"username": "bob", "password": "wrong"},
+                    headers={"Origin": self.origin},
+                )
+            good = await self.client.post(
+                "/api/auth/login",
+                json={"username": "alice", "password": "correct horse"},
+                headers={"Origin": self.origin},
+            )
+            self.assertEqual(good.status, 200)
 
     async def test_hashed_assets_are_immutable(self):
         response = await self.client.get("/assets/app.js")

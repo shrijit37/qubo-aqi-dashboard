@@ -28,6 +28,11 @@ function notifyUnauthorized() {
   })
 }
 
+/** A terminal session event from SSE uses the same path as a protected-route 401. */
+export function notifySessionExpired() {
+  notifyUnauthorized()
+}
+
 async function request(url, options = {}) {
   const headers = { Accept: 'application/json', ...(options.headers || {}) }
   if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json'

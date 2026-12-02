@@ -7,9 +7,10 @@ RUN npm ci
 COPY index.html vite.config.js ./
 COPY public/ ./public/
 COPY src/ ./src/
-# Build args let Coolify identify the deployment in the footer. APP_COMMIT is
-# empty by default so the Vite config can fall back to CI-provided commit vars.
-ARG APP_ENV=production
+# Build args let Coolify identify the deployment in the footer. Both default to
+# empty so Vite can derive APP_ENV from the tracked branch and fall back to
+# CI-provided commit vars; an explicitly supplied APP_ENV/APP_COMMIT still wins.
+ARG APP_ENV=
 ARG APP_COMMIT=""
 ENV APP_ENV=$APP_ENV
 ENV APP_COMMIT=$APP_COMMIT

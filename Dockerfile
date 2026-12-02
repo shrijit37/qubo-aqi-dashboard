@@ -26,7 +26,7 @@ RUN apt-get update \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py ./
+COPY app.py aqi_auth.py ./
 COPY --from=ui /ui/dist ./dist
 
 RUN mkdir -p /data

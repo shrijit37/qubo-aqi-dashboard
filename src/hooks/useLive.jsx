@@ -74,9 +74,10 @@ export function LiveProvider({ children }) {
     }
     if (data.type === 'outdoor') setOutdoorPulse((value) => value + 1)
 
-    setConnection('live')
-    // Keepalive pings and outdoor-only events carry no new reading, so they
-    // must not make the offline banner claim the cache is fresher than it is.
+    // Only a message carrying a real reading may claim a live connection.
+    // Opening the stream and receiving keepalives/outdoor updates is not a
+    // reading: cached data must stay visibly stale until fresh data arrives.
+    if (patch.latest) setConnection('live')
     if (Object.keys(patch).length) commit(patch, readingTime(data))
     listeners.current.forEach((listener) => {
       try { listener(data) } catch { /* a listener must not break the stream */ }
@@ -94,7 +95,11 @@ export function LiveProvider({ children }) {
 
     setConnection(navigator.onLine ? 'connecting' : 'offline')
     const stream = new EventSource('/api/stream')
-    stream.onopen = () => setConnection('live')
+    // Opening the transport is not fresh data; wait for a reading (or the
+    // initial /api/latest fetch) before hiding the cached-data markers.
+    stream.onopen = () => setConnection((current) => (
+      current === 'offline' || current === 'reconnecting' ? current : 'connecting'
+    ))
     stream.onmessage = (event) => {
       let message
       try { message = JSON.parse(event.data) } catch { return }

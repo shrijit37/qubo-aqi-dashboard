@@ -175,9 +175,14 @@ def credentials_match(username: str, password: str) -> bool:
     expected_password = os.getenv("AQI_PASSWORD", "")
     if not expected_user or not expected_password:
         return False
-    # Compare both fields so a wrong username does not skip the password check.
-    user_ok = hmac.compare_digest(username, expected_user)
-    password_ok = hmac.compare_digest(password, expected_password)
+    # compare_digest accepts ASCII str only, so compare UTF-8 bytes. This keeps
+    # non-ASCII credentials working and turns bad input into a normal failure.
+    user_ok = hmac.compare_digest(
+        username.encode("utf-8"), expected_user.encode("utf-8")
+    )
+    password_ok = hmac.compare_digest(
+        password.encode("utf-8"), expected_password.encode("utf-8")
+    )
     return user_ok and password_ok
 
 

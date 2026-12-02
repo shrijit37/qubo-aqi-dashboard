@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 export default function PwaUpdate() {
   const [waiting, setWaiting] = useState(null)
-  const [dismissed, setDismissed] = useState(false)
+  const [dismissedWorker, setDismissedWorker] = useState(null)
   const reloading = useRef(false)
 
   useEffect(() => {
@@ -15,7 +15,11 @@ export default function PwaUpdate() {
       if (disposed) return
 
       const offer = (worker) => {
-        if (worker && navigator.serviceWorker.controller) setWaiting(worker)
+        if (!worker || !navigator.serviceWorker.controller) return
+        // Only suppress the toast for the worker the user dismissed; a newer
+        // waiting worker becomes a fresh offer.
+        setDismissedWorker((current) => (current === worker ? current : null))
+        setWaiting(worker)
       }
       offer(registration.waiting)
       registration.addEventListener('updatefound', () => {
@@ -53,7 +57,7 @@ export default function PwaUpdate() {
     }
   }, [])
 
-  if (!waiting || dismissed) return null
+  if (!waiting || dismissedWorker === waiting) return null
 
   const applyUpdate = () => {
     reloading.current = true
@@ -67,7 +71,7 @@ export default function PwaUpdate() {
         <span>Reload to get the latest app shell.</span>
       </div>
       <div className="update-toast__actions">
-        <button type="button" className="update-later" onClick={() => setDismissed(true)}>
+        <button type="button" className="update-later" onClick={() => setDismissedWorker(waiting)}>
           Later
         </button>
         <button type="button" className="update-now" onClick={applyUpdate}>

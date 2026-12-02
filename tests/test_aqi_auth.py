@@ -89,6 +89,16 @@ class CredentialTests(unittest.TestCase):
             self.assertFalse(credentials_match("alice", "wrong"))
             self.assertFalse(credentials_match("bob", "correct horse"))
 
+    def test_non_ascii_credentials_do_not_raise(self):
+        with patch.dict(
+            os.environ,
+            {"AQI_USERNAME": "álîce", "AQI_PASSWORD": "pässwörd"},
+            clear=True,
+        ):
+            self.assertTrue(credentials_match("álîce", "pässwörd"))
+            self.assertFalse(credentials_match("alice", "pässwörd"))
+            self.assertFalse(credentials_match("álîce", "wrong"))
+
     def test_basic_header(self):
         encoded = base64.b64encode(b"alice:correct horse").decode()
         with patch.dict(os.environ, CREDENTIALS, clear=True):

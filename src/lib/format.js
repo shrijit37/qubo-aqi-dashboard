@@ -1,37 +1,84 @@
-export const NOTES = {
-  good: 'Air quality is good. Enjoy the fresh air.',
-  moderate: 'Air quality is acceptable; sensitive people should take note.',
-  sensitive: 'Unhealthy for sensitive groups. Consider running your purifier higher.',
-  unhealthy: 'Unhealthy air. Keep the purifier running.',
-  very: 'Very unhealthy air. Limit time outdoors.',
-  hazardous: 'Hazardous air. Stay indoors with filtration on.',
+// US EPA AQI for PM2.5. Concentrations are in µg/m³ (24-hour basis); the index
+// is what carries the 0-500 scale and the category/colour breakpoints.
+const PM25_BREAKPOINTS = [
+  { cLow: 0.0, cHigh: 12.0, aLow: 0, aHigh: 50 },
+  { cLow: 12.1, cHigh: 35.4, aLow: 51, aHigh: 100 },
+  { cLow: 35.5, cHigh: 55.4, aLow: 101, aHigh: 150 },
+  { cLow: 55.5, cHigh: 150.4, aLow: 151, aHigh: 200 },
+  { cLow: 150.5, cHigh: 250.4, aLow: 201, aHigh: 300 },
+  { cLow: 250.5, cHigh: 350.4, aLow: 301, aHigh: 400 },
+  { cLow: 350.5, cHigh: 500.4, aLow: 401, aHigh: 500 },
+]
+
+/** Convert a PM2.5 concentration (µg/m³) into a US AQI value. */
+export function pm25ToAqi(pm) {
+  if (pm == null || !Number.isFinite(Number(pm))) return null
+  const c = Math.round(Number(pm) * 10) / 10 // EPA truncates to one decimal
+  if (c <= 0) return 0
+  for (const bp of PM25_BREAKPOINTS) {
+    if (c <= bp.cHigh) {
+      return Math.round(((bp.aHigh - bp.aLow) / (bp.cHigh - bp.cLow)) * (c - bp.cLow) + bp.aLow)
+    }
+  }
+  return 500
 }
 
-export function band(v) {
-  if (v == null) return 'waiting'
-  if (v <= 50) return 'good'
-  if (v <= 100) return 'moderate'
-  if (v <= 150) return 'sensitive'
-  if (v <= 200) return 'unhealthy'
-  if (v <= 300) return 'very'
+// Official EPA category colours and health guidance.
+const LEVELS = {
+  good: {
+    label: 'Good', color: '#00e400',
+    note: 'Air quality is satisfactory, and air pollution poses little or no risk.',
+  },
+  moderate: {
+    label: 'Moderate', color: '#ffff00',
+    note: 'Air quality is acceptable; there may be a risk for people unusually sensitive to air pollution.',
+  },
+  sensitive: {
+    label: 'Unhealthy for sensitive groups', color: '#ff7e00',
+    note: 'Members of sensitive groups may experience health effects. The general public is less likely to be affected.',
+  },
+  unhealthy: {
+    label: 'Unhealthy', color: '#ff0000',
+    note: 'Some members of the general public may experience health effects; sensitive groups may experience more serious effects.',
+  },
+  very: {
+    label: 'Very unhealthy', color: '#8f3f97',
+    note: 'Health alert: the risk of health effects is increased for everyone.',
+  },
+  hazardous: {
+    label: 'Hazardous', color: '#7e0023',
+    note: 'Health warning of emergency conditions: everyone is more likely to be affected.',
+  },
+}
+
+/** Category band for an AQI index value. */
+export function aqiBand(aqi) {
+  if (aqi == null) return 'waiting'
+  if (aqi <= 50) return 'good'
+  if (aqi <= 100) return 'moderate'
+  if (aqi <= 150) return 'sensitive'
+  if (aqi <= 200) return 'unhealthy'
+  if (aqi <= 300) return 'very'
   return 'hazardous'
 }
 
+/** Band for a PM2.5 concentration, via the standard AQI conversion. */
+export function band(v) {
+  return aqiBand(pm25ToAqi(v))
+}
+
+/** Full presentation info for a PM2.5 reading, including its US AQI value. */
 export function category(v) {
-  if (v == null) {
+  const aqi = pm25ToAqi(v)
+  const key = aqiBand(aqi)
+  if (key === 'waiting') {
     return {
-      label: 'Waiting for data', color: '#94a3b8', bg: '#1a2742',
+      label: 'Waiting for data', color: '#94a3b8', bg: '#1a2742', aqi: null,
       note: 'Waiting for the first reading from your purifier.',
     }
   }
-  if (v <= 50) return { label: 'Good', color: '#10b981', bg: '#10b98122', note: NOTES.good }
-  if (v <= 100) return { label: 'Moderate', color: '#f59e0b', bg: '#f59e0b22', note: NOTES.moderate }
-  if (v <= 150) return {
-    label: 'Unhealthy for sensitive groups', color: '#f97316', bg: '#f9731622', note: NOTES.sensitive,
-  }
-  if (v <= 200) return { label: 'Unhealthy', color: '#ef4444', bg: '#ef444422', note: NOTES.unhealthy }
-  if (v <= 300) return { label: 'Very unhealthy', color: '#a855f7', bg: '#a855f722', note: NOTES.very }
-  return { label: 'Hazardous', color: '#f87171', bg: '#ef444433', note: NOTES.hazardous }
+  const level = LEVELS[key]
+  return { ...level, bg: `${level.color}22`, aqi }
 }
 
 export function statusText(s) {

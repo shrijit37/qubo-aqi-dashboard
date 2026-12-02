@@ -161,7 +161,7 @@ export default function Insights() {
       label: 'Indoor · now', large: true, color: '#38bdf8',
       icon: <Icon><><path d="M4 10h11a3 3 0 1 0-3-3" /><path d="M4 14h13a3 3 0 1 1-3 3" /></></Icon>,
       value: inPm == null ? '—' : Math.round(inPm), unit: 'µg/m³',
-      note: latest ? dateTimeLabel(new Date(latest.recorded_at).getTime()) : 'Waiting for reading',
+      note: `US AQI ${category(inPm).aqi ?? '—'}${latest ? ` · ${dateTimeLabel(new Date(latest.recorded_at).getTime())}` : ''}`,
     },
     {
       label: 'Outdoor · now', large: true, color: '#a855f7',

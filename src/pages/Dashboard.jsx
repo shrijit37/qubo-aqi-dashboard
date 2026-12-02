@@ -144,7 +144,10 @@ export default function Dashboard() {
           <div><span className="badge" style={{ color: cat.color, background: cat.bg }}>{cat.label}</span></div>
           <p className="note">{cat.note}</p>
           <div className="scale-head">
-            <span>Current level</span>
+            <span>
+              US AQI <b style={{ color: cat.color }}>{cat.aqi ?? '—'}</b>
+              <span className="scale-head-sub"> · {Math.round(pm)} µg/m³</span>
+            </span>
             <span>{latest ? timeLabel(new Date(latest.recorded_at).getTime()) : '—'}</span>
           </div>
           <div className="scale-track"><div className="marker" style={{ left: `${pct}%` }} /></div>

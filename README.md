@@ -23,11 +23,16 @@ indoor-vs-outdoor insights.
 ## Frontend
 
 - **React 19 + Vite**, routed with `react-router-dom`.
+- **PM2.5 → AQI follows the US EPA breakpoint table** (`src/lib/format.js`):
+  concentration in µg/m³ is converted to a 0–500 AQI index, which then drives
+  the category, the official EPA colour (green / yellow / orange / red / purple
+  / maroon) and the standard health guidance. The computed AQI is shown next to
+  the reading on both pages, using the same scale as Open-Meteo's outdoor US AQI.
 - **Dither** background from [`@react-bits/Dither-JS-CSS`](https://reactbits.dev/backgrounds/dither)
   (installed from the react-bits shadcn registry), tuned to the dark AQ palette:
-  3px Bayer cells, drifting waves, pointer reveal and click ripples. Its palette
-  smoothly shifts with the live PM2.5 band (green → amber → orange → red →
-  purple → crimson). It respects `prefers-reduced-motion` and pauses when hidden.
+  slow, low-contrast waves with pointer reveal and click ripples. Its muted
+  palette fades gently (3 s) to a tint of the current EPA category colour. It
+  respects `prefers-reduced-motion` and pauses when hidden.
 - **MagicBento** from [`@react-bits/MagicBento-JS-CSS`](https://reactbits.dev/components/magic-bento)
   powers all stat tiles on both pages: cursor-following spotlight, border glow,
   click ripples, staggered intro, and a live sparkline on the 24h average card.

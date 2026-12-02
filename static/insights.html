@@ -303,11 +303,13 @@ function renderTable() {
 
 async function loadAll() {
   try {
-    const [ins, out, hist] = await Promise.all([
+    const [ins, out, hist, live] = await Promise.all([
       fetch('/api/insights').then(r => r.json()),
       fetch('/api/outdoor?hours=168').then(r => r.json()),
       fetch('/api/history?hours=168&limit=10000').then(r => r.json()),
+      fetch('/api/latest').then(r => r.json()),
     ]);
+    renderStatus(live);
     insights = ins; window.__outdoor = out; location = ins.location;
     indoorRows = hist.readings || []; outdoorRows = out.rows || [];
     renderCompare(); renderSummary(); renderChart(); renderHeat(); renderTable();
@@ -375,7 +377,7 @@ function connect() {
   const src = new EventSource('/api/stream');
   src.onmessage = ev => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
-    if (msg.status) renderStatus(msg.status);
+    if (msg.status || msg.mqtt) renderStatus(msg.status || msg);
     if (msg.type === 'reading' || msg.type === 'outdoor') {
       if (msg.type === 'reading' && msg.data) {
         if (!insights.latest || msg.data.minute >= insights.latest.minute) insights.latest = msg.data;

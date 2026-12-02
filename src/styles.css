@@ -44,8 +44,10 @@ body {
   overscroll-behavior-y: none;
   overflow-x: hidden;
 }
-/* Explicitly keep normal text editing in every form control. */
+/* Explicitly keep normal text editing (including iOS copy callouts) in every
+   form control; -webkit-touch-callout is inherited from body otherwise. */
 input, textarea, select, [contenteditable=""], [contenteditable="true"] {
+  -webkit-touch-callout: default;
   -webkit-user-select: text;
   user-select: text;
 }

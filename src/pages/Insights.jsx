@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getHistoryFull, getInsights, getLatest, getOutdoor } from '../lib/api'
-import { dateTimeLabel, fmtNum, heatColor, localHour, timeLabel } from '../lib/format'
+import { category, dateTimeLabel, fmtNum, heatColor, localHour, timeLabel } from '../lib/format'
 import { useLive } from '../hooks/useLive'
 import LineChart from '../components/LineChart'
 import LocationModal from '../components/LocationModal'
+import StatBento from '../components/StatBento'
 
 const HOURS = [6, 24, 168]
 
-function Mini({ label, children }) {
-  return <div className="card mini"><div className="k">{label}</div><div className="v">{children}</div></div>
-}
+const Icon = ({ children }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    {children}
+  </svg>
+)
 
 export default function Insights() {
   const { latest: liveLatest, location: livePlace, outdoorCurrent: liveOutdoor, outdoorPulse, subscribe } = useLive()
@@ -150,6 +153,68 @@ export default function Insights() {
     })
   }, [indoorRows, outdoorRows])
 
+  const airColor = category(inPm).color
+  const diffColor = diffPct == null ? undefined : diffPct > 20 ? '#f87171' : diffPct < -20 ? '#34d399' : '#fbbf24'
+
+  const compareStats = [
+    {
+      label: 'Indoor · now', large: true, color: '#38bdf8',
+      icon: <Icon><><path d="M4 10h11a3 3 0 1 0-3-3" /><path d="M4 14h13a3 3 0 1 1-3 3" /></></Icon>,
+      value: inPm == null ? '—' : Math.round(inPm), unit: 'µg/m³',
+      note: latest ? dateTimeLabel(new Date(latest.recorded_at).getTime()) : 'Waiting for reading',
+    },
+    {
+      label: 'Outdoor · now', large: true, color: '#a855f7',
+      icon: <Icon><><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4" /></></Icon>,
+      value: outPm == null ? '—' : fmtNum(outPm), unit: 'µg/m³',
+      note: current
+        ? `Updated ${timeLabel(new Date(current.fetched_at).getTime())}`
+        : place ? 'Fetching outdoor data…' : 'Set a location to compare',
+    },
+    {
+      label: 'Difference', large: true, color: diffColor,
+      icon: <Icon><><path d="M7 14l4-4 3 3 4-5" /><path d="M14 8h4v4" /></></Icon>,
+      value: diffPct == null ? '—' : `${diffPct > 0 ? '+' : ''}${diffPct}%`,
+      note: diffPct == null
+        ? 'Indoor vs outdoor PM2.5'
+        : `Indoor is ${Math.abs(inPm - outPm).toFixed(0)} µg/m³ ${diffPct >= 0 ? 'higher' : 'lower'} than outdoor`,
+    },
+  ]
+
+  const summaryStats = [
+    {
+      label: 'Indoor avg · 24h', colSpan: 2, color: '#38bdf8',
+      icon: <Icon><path d="M4 18V9m6 9V5m6 13v-7m4 7H2" /></Icon>,
+      value: ind.avg_pm25 ?? '—', unit: ind.avg_pm25 != null ? 'µg/m³' : undefined,
+    },
+    {
+      label: 'Outdoor avg · 24h', colSpan: 2, color: '#a855f7',
+      icon: <Icon><path d="M4 18V9m6 9V5m6 13v-7m4 7H2" /></Icon>,
+      value: out.avg_pm25 ?? '—', unit: out.avg_pm25 != null ? 'µg/m³' : undefined,
+    },
+    {
+      label: 'Indoor peak · 24h', colSpan: 2,
+      icon: <Icon><path d="M12 20V4m0 0-5 5m5-5 5 5" /></Icon>,
+      value: peak ? Math.round(peak.pm25) : '—',
+      note: peak ? `at ${timeLabel(peak.minute * 1000)}` : undefined,
+    },
+    {
+      label: 'Cleanest hour', colSpan: 2,
+      icon: <Icon><path d="M12 3a9 9 0 1 0 9 9" /><path d="M12 7v5l3 2" /></Icon>,
+      value: best ? `${String(best.hour).padStart(2, '0')}:00` : '—',
+    },
+    {
+      label: 'Total readings', colSpan: 2,
+      icon: <Icon><><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></></Icon>,
+      value: insights.total_readings || 0,
+    },
+    {
+      label: 'Days recorded', colSpan: 2,
+      icon: <Icon><><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4m8-4v4" /></></Icon>,
+      value: days ?? '—',
+    },
+  ]
+
   return (
     <>
       <div className="page-head">
@@ -163,36 +228,7 @@ export default function Insights() {
         </div>
       </div>
 
-      <div className="compare">
-        <div className="card">
-          <div className="glow" style={{ background: '#38bdf8' }} />
-          <div className="label">Indoor · now</div>
-          <div className="value">{inPm == null ? '—' : Math.round(inPm)}<small>µg/m³</small></div>
-          <div className="meta">{latest ? dateTimeLabel(new Date(latest.recorded_at).getTime()) : 'Waiting for reading'}</div>
-        </div>
-        <div className="card">
-          <div className="glow" style={{ background: '#a855f7' }} />
-          <div className="label">Outdoor · now</div>
-          <div className="value">{outPm == null ? '—' : fmtNum(outPm)}<small>µg/m³</small></div>
-          <div className="meta">
-            {current
-              ? `Updated ${timeLabel(new Date(current.fetched_at).getTime())}`
-              : place ? 'Fetching outdoor data…' : 'Set a location to compare'}
-          </div>
-        </div>
-        <div className="card diff-card">
-          <div className="glow" style={{ background: '#10b981' }} />
-          <div className="label">Difference</div>
-          <div className="value" style={{ color: diffPct == null ? undefined : diffPct > 20 ? '#f87171' : diffPct < -20 ? '#34d399' : '#fbbf24' }}>
-            {diffPct == null ? '—' : `${diffPct > 0 ? '+' : ''}${diffPct}%`}
-          </div>
-          <div className="meta">
-            {diffPct == null
-              ? 'Indoor vs outdoor PM2.5'
-              : `Indoor is ${Math.abs(inPm - outPm).toFixed(0)} µg/m³ ${diffPct >= 0 ? 'higher' : 'lower'} than outdoor`}
-          </div>
-        </div>
-      </div>
+      <StatBento stats={compareStats} columns={3} rowHeight={122} glowColor={airColor} className="compare-bento" />
 
       <div className="card location-strip">
         <div className="loc-left">
@@ -237,16 +273,7 @@ export default function Insights() {
         )}
       </div>
 
-      <div className="grid6">
-        <Mini label="Indoor avg · 24h">{ind.avg_pm25 == null ? '—' : <>{ind.avg_pm25}<small> µg/m³</small></>}</Mini>
-        <Mini label="Outdoor avg · 24h">{out.avg_pm25 == null ? '—' : <>{out.avg_pm25}<small> µg/m³</small></>}</Mini>
-        <Mini label="Indoor peak · 24h">
-          {peak ? <>{Math.round(peak.pm25)}<small> @ {timeLabel(peak.minute * 1000)}</small></> : '—'}
-        </Mini>
-        <Mini label="Cleanest hour">{best ? `${String(best.hour).padStart(2, '0')}:00` : '—'}</Mini>
-        <Mini label="Total readings">{insights.total_readings || 0}</Mini>
-        <Mini label="Days recorded">{days ?? '—'}</Mini>
-      </div>
+      <StatBento stats={summaryStats} columns={6} rowHeight={92} glowColor={airColor} className="summary-bento" />
 
       <div className="card panel">
         <div className="panel-head">

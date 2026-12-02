@@ -3,25 +3,16 @@ import { getHistory, getLatest } from '../lib/api'
 import { category, dateTimeLabel, timeLabel } from '../lib/format'
 import { useLive } from '../hooks/useLive'
 import LineChart from '../components/LineChart'
+import StatBento from '../components/StatBento'
 import { Link } from 'react-router-dom'
 
 const HOURS = [1, 6, 24]
 
-function Stat({ icon, label, value, unit }) {
-  return (
-    <div className="card stat">
-      <div className="stat-head">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          {icon}
-        </svg>
-        {label}
-      </div>
-      <div className="stat-value">
-        {value ?? '—'}{value != null && <small>{unit}</small>}
-      </div>
-    </div>
-  )
-}
+const Icon = ({ children }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    {children}
+  </svg>
+)
 
 export default function Dashboard() {
   const { status, latest: liveLatest, summary: liveSummary, subscribe } = useLive()
@@ -103,6 +94,48 @@ export default function Dashboard() {
     if (latest.filter_life != null) chips.push(['Filter life', `${latest.filter_life}%`])
   }
 
+  const stats = [
+    {
+      label: 'Average · 24h', colSpan: 2, rowSpan: 2, color: cat.color,
+      icon: <Icon><path d="M4 18V9m6 9V5m6 13v-7m4 7H2" /></Icon>,
+      value: sum?.avg_pm25 != null ? Math.round(sum.avg_pm25) : '—',
+      unit: sum?.avg_pm25 != null ? 'µg/m³' : undefined,
+      note: `${sum?.total ?? 0} one-minute samples`,
+      spark: history.slice(-40).map((r) => r.pm25),
+    },
+    {
+      label: 'Lowest · 24h',
+      icon: <Icon><path d="M12 4v16m0 0-5-5m5 5 5-5" /></Icon>,
+      value: sum?.min_pm25 ?? '—',
+      unit: sum?.min_pm25 != null ? 'µg/m³' : undefined,
+    },
+    {
+      label: 'Highest · 24h',
+      icon: <Icon><path d="M12 20V4m0 0-5 5m5-5 5 5" /></Icon>,
+      value: sum?.max_pm25 ?? '—',
+      unit: sum?.max_pm25 != null ? 'µg/m³' : undefined,
+    },
+    {
+      label: 'Readings · 24h', colSpan: 2,
+      icon: <Icon><><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></></Icon>,
+      value: sum?.total ?? '—',
+      note: 'saved once per minute',
+    },
+    {
+      label: 'Device status', colSpan: 4, compact: true,
+      icon: <Icon><><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M7 9h.01M11 9h.01M15 9h.01" /></></Icon>,
+      value: latest ? (latest.is_on ? 'Running' : 'Standby') : '—',
+      extra: chips.length
+        ? chips.map(([key, value, on]) => (
+          <span className="chip" key={key}>
+            {on !== undefined && <i style={on ? undefined : { background: '#f59e0b' }} />}
+            {key} <b>{value}</b>
+          </span>
+        ))
+        : <span className="chip">Waiting for device data…</span>,
+    },
+  ]
+
   return (
     <div style={{ '--series': cat.color }}>
       <section className="card hero">
@@ -136,31 +169,7 @@ export default function Dashboard() {
         </div>
       </section>
 
-      <section className="stats">
-        <Stat
-          label="Average · 24h"
-          value={sum?.avg_pm25 != null ? Math.round(sum.avg_pm25) : null}
-          unit="µg/m³"
-          icon={<path d="M4 18V9m6 9V5m6 13v-7m4 7H2" />}
-        />
-        <Stat
-          label="Lowest · 24h"
-          value={sum?.min_pm25 ?? null}
-          unit="µg/m³"
-          icon={<path d="M12 4v16m0 0-5-5m5 5 5-5" />}
-        />
-        <Stat
-          label="Highest · 24h"
-          value={sum?.max_pm25 ?? null}
-          unit="µg/m³"
-          icon={<path d="M12 20V4m0 0-5 5m5-5 5 5" />}
-        />
-        <Stat
-          label="Readings · 24h"
-          value={sum?.total ?? null}
-          icon={<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>}
-        />
-      </section>
+      <StatBento stats={stats} columns={4} rowHeight={104} glowColor={cat.color} />
 
       <section className="card chart-card">
         <div className="chart-head">
@@ -197,20 +206,6 @@ export default function Dashboard() {
         ) : (
           <div className="empty">No readings in this window yet — collecting…</div>
         )}
-      </section>
-
-      <section className="card device">
-        <span className="device-label">Device status</span>
-        <div className="chips">
-          {chips.length
-            ? chips.map(([key, value, on]) => (
-              <span className="chip" key={key}>
-                {on !== undefined && <i style={on ? undefined : { background: '#f59e0b' }} />}
-                {key} <b>{value}</b>
-              </span>
-            ))
-            : <span className="chip">Waiting for device data…</span>}
-        </div>
       </section>
 
       <div className="dashboard-footer">

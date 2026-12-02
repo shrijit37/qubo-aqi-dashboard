@@ -25,8 +25,13 @@ indoor-vs-outdoor insights.
 - **React 19 + Vite**, routed with `react-router-dom`.
 - **Dither** background from [`@react-bits/Dither-JS-CSS`](https://reactbits.dev/backgrounds/dither)
   (installed from the react-bits shadcn registry), tuned to the dark AQ palette:
-  layered navy/teal palette, 3px Bayer cells, slow drift, pointer reveal and
-  click ripples. It respects `prefers-reduced-motion` and pauses when hidden.
+  3px Bayer cells, drifting waves, pointer reveal and click ripples. Its palette
+  smoothly shifts with the live PM2.5 band (green → amber → orange → red →
+  purple → crimson). It respects `prefers-reduced-motion` and pauses when hidden.
+- **MagicBento** from [`@react-bits/MagicBento-JS-CSS`](https://reactbits.dev/components/magic-bento)
+  powers all stat tiles on both pages: cursor-following spotlight, border glow,
+  click ripples, staggered intro, and a live sparkline on the 24h average card.
+  Its stock theme is remapped onto the AQ night palette in `StatBento.jsx`.
 - **PWA**: web manifest, 192/512px + maskable icons, `apple-touch-icon`, and a
   service worker that caches only the app shell. `/api/*` and `/healthz` are
   never cached, so live readings always come from the server.

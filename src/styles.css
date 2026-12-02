@@ -119,6 +119,27 @@ footer, .site-footer, .dashboard-footer, .page-footer { text-align: center; colo
 .gauge-tag { color: var(--faint); font-size: 10px; font-weight: 700; letter-spacing: .14em; margin-top: 8px; }
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
 .stat { padding: 18px 20px; }
+
+/* Interactive stat tiles (React Bits MagicBento) */
+.stats-bento { margin-bottom: 16px; }
+.bento-stat { display: flex; height: 100%; min-height: 0; flex-direction: column; gap: 6px; padding: 2px; }
+.bento-stat__head { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.bento-stat__head svg { width: 15px; height: 15px; opacity: .85; }
+.bento-stat__value { font-size: 26px; font-weight: 730; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.bento-stat__value small { font-size: 11px; font-weight: 600; color: var(--muted); margin-left: 3px; }
+.bento-stat__note { color: var(--faint); font-size: 11px; }
+.bento-stat__spark { width: 100%; height: 34px; margin-top: auto; opacity: .9; }
+.bento-stat__extra { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+.bento-stat--large { justify-content: center; padding: 6px 4px; }
+.bento-stat--large .bento-stat__value { font-size: 40px; letter-spacing: -.05em; }
+.bento-stat--large .bento-stat__value small { font-size: 13px; }
+.bento-stat--large .bento-stat__note { font-size: 12px; }
+.bento-stat--compact { flex-direction: row; align-items: center; gap: 14px; flex-wrap: wrap; }
+.bento-stat--compact .bento-stat__head { flex: none; }
+.bento-stat--compact .bento-stat__value { font-size: 22px; }
+.bento-stat--compact .bento-stat__extra { margin: 0 0 0 auto; }
+.compare-bento .magic-bento__card, .summary-bento .magic-bento__card { min-width: 0; }
+@media (max-width: 760px) { .stats-bento, .compare-bento, .summary-bento { margin-bottom: 14px; } }
 .stat-head { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .stat-head svg { width: 15px; height: 15px; opacity: .8; }
 .stat-value { font-size: 26px; font-weight: 730; letter-spacing: -.03em; margin-top: 8px; font-variant-numeric: tabular-nums; }
@@ -223,4 +244,12 @@ td.num { font-variant-numeric: tabular-nums; font-weight: 650; color: #fff; }
   }
 }
 @media (max-width: 900px) { .grid6 { grid-template-columns: repeat(3, 1fr); } .compare { grid-template-columns: 1fr; } }
-@media (max-width: 560px) { .grid6 { grid-template-columns: repeat(2, 1fr); } .page-head h2 { font-size: 22px; } }
+@media (max-width: 560px) {
+  .grid6 { grid-template-columns: repeat(2, 1fr); }
+  .page-head h2 { font-size: 22px; }
+  /* Keep the 24-hour heatmap and the 7-column table scrollable, not squashed. */
+  .heat-cells, .heat-hours { min-width: 480px; }
+  .heat-row { grid-template-columns: 56px minmax(0, 1fr); overflow-x: auto; }
+  .table-wrap { overflow-x: auto; }
+  .table-wrap table { min-width: 640px; }
+}

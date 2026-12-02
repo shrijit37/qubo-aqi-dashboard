@@ -38,7 +38,8 @@ indoor-vs-outdoor insights.
   click ripples, staggered intro, and a live sparkline on the 24h average card.
   Its stock theme is remapped onto the AQ night palette in `StatBento.jsx`.
 - **CrystalizedBall** from [`@react-bits/CrystalizedBall-JS-CSS`](https://reactbits.dev)
-  replaces the dashboard gauge with a live WebGL orb (`ogl`). `AqiCrystalBall`
+  is the dashboard's opening act: a live WebGL orb (`ogl`) floating directly on
+  the animated dither background with no card around it. `AqiCrystalBall`
   overlays the current AQI / PM2.5 reading; tap it to switch between the
   purifier's indoor reading and the outdoor AQI. `src/lib/aqiBall.js` maps the
   reading to the orb: the EPA category colour and all shader values ease over

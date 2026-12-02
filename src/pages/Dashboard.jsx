@@ -138,28 +138,33 @@ export default function Dashboard() {
 
   return (
     <div style={{ '--series': cat.color }}>
-      <section className="card hero">
-        <div className="hero-copy">
+      <section className="hero-stage" aria-label="Live air quality">
+        <div
+          className="hero-stage__halo"
+          aria-hidden="true"
+          style={{ background: `radial-gradient(circle, ${cat.color}, transparent 68%)` }}
+        />
+        <div className="hero-stage__head">
           <span className="eyebrow">Live indoor air quality</span>
-          <div><span className="badge" style={{ color: cat.color, background: cat.bg }}>{cat.label}</span></div>
-          <p className="note">{cat.note}</p>
+          <span className="badge" style={{ color: cat.color, background: cat.bg }}>{cat.label}</span>
+        </div>
+        <AqiCrystalBall
+          size={0.7}
+          indoorPm25={pm}
+          outdoorPm25={outdoorCurrent?.pm25 ?? null}
+          outdoorAqi={outdoorCurrent?.us_aqi ?? null}
+        />
+        <p className="hero-stage__note">{cat.note}</p>
+        <div className="hero-stage__scale">
           <div className="scale-head">
-            <span>
-              AQI <b style={{ color: cat.color }}>{cat.aqi ?? '—'}</b>
-              <span className="scale-head-sub"> · {Math.round(pm)} µg/m³</span>
-            </span>
-            <span>{latest ? timeLabel(new Date(latest.recorded_at).getTime()) : '—'}</span>
+            <span>{latest ? `Updated ${timeLabel(new Date(latest.recorded_at).getTime())}` : 'Waiting for data'}</span>
+            <span>Tap the orb for indoor / outdoor</span>
           </div>
           <div className="scale-track"><div className="marker" style={{ left: `${pct}%` }} /></div>
           <div className="scale-labels">
             <span>0</span><span>50</span><span>100</span><span>150</span><span>200+</span>
           </div>
         </div>
-        <AqiCrystalBall
-          indoorPm25={pm}
-          outdoorPm25={outdoorCurrent?.pm25 ?? null}
-          outdoorAqi={outdoorCurrent?.us_aqi ?? null}
-        />
       </section>
 
       <StatBento stats={stats} columns={4} rowHeight={104} glowColor={cat.color} />

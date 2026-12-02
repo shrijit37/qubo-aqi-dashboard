@@ -56,7 +56,7 @@ function useSmoothLook(target) {
  * The React Bits crystal ball as the dashboard's live AQI gauge.
  * Tap it to swap between the purifier's indoor reading and the outdoor AQI.
  */
-export default function AqiCrystalBall({ indoorPm25, outdoorPm25, outdoorAqi, className = '' }) {
+export default function AqiCrystalBall({ indoorPm25, outdoorPm25, outdoorAqi, size = 0.64, className = '' }) {
   const [mode, setMode] = useState('indoor')
   const outdoor = mode === 'outdoor'
 
@@ -83,7 +83,7 @@ export default function AqiCrystalBall({ indoorPm25, outdoorPm25, outdoorAqi, cl
       aria-label={description}
       style={{ '--aqi-color': ball.color }}
     >
-      <CrystalizedBall {...ballProps} color={ball.color} theme="dark" size={0.64} interactive hoverStrength={0.6} />
+      <CrystalizedBall {...ballProps} color={ball.color} theme="dark" size={size} interactive hoverStrength={0.6} />
       <div className="aqi-ball__readout" key={mode}>
         <span className="aqi-ball__caption">AQI</span>
         <span className="aqi-ball__value">{shownAqi == null ? '—' : Math.round(shownAqi)}</span>

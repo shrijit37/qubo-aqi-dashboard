@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Air Quality · Q200</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --panel: #141b31;
+    --panel-2: #1a2340;
+    --line: #26314f;
+    --text: #e8eefc;
+    --muted: #93a1c4;
+    --accent: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    background: radial-gradient(1100px 600px at 15% -10%, #1b2a54 0%, transparent 55%),
+                radial-gradient(900px 500px at 100% 0%, #142b3f 0%, transparent 50%), var(--bg);
+    color: var(--text);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 48px; }
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 22px; }
+  h1 { margin: 0; font-size: 26px; letter-spacing: -.02em; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .live { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); padding: 8px 14px; border-radius: 999px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 0 4px #f59e0b22; }
+  .dot.on { background: #22c55e; box-shadow: 0 0 0 4px #22c55e22; }
+  .dot.off { background: #ef4444; box-shadow: 0 0 0 4px #ef444422; }
+  .grid { display: grid; grid-template-columns: 1.15fr .85fr; gap: 16px; }
+  .card { background: linear-gradient(160deg, var(--panel-2), var(--panel)); border: 1px solid var(--line); border-radius: 18px; padding: 22px; box-shadow: 0 18px 40px #0003; }
+  .card h2 { margin: 0 0 14px; font-size: 12px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); font-weight: 650; }
+  .big { display: flex; align-items: baseline; gap: 10px; }
+  .big .value { font-size: clamp(56px, 10vw, 92px); font-weight: 750; line-height: 1; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+  .big .unit { color: var(--muted); font-size: 16px; }
+  .badge { display: inline-block; margin-top: 12px; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 650; }
+  .bar { height: 10px; border-radius: 999px; margin-top: 20px; overflow: hidden; background: linear-gradient(90deg, #22c55e, #eab308 33%, #f97316 50%, #ef4444 67%, #a855f7 84%, #7f1d1d); opacity: .85; position: relative; }
+  .marker { position: absolute; top: -4px; width: 4px; height: 18px; background: #fff; border-radius: 4px; box-shadow: 0 0 8px #fff; transition: left .5s ease; }
+  .scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-top: 7px; }
+  .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  .stat { background: #0e1529; border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .stat .k { color: var(--muted); font-size: 12px; }
+  .stat .v { font-size: 22px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .chips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+  .chip { font-size: 12px; color: var(--muted); background: #0e1529; border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; }
+  .chip b { color: var(--text); font-weight: 650; }
+  .chartcard { margin-top: 16px; }
+  .chart-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .tabs { display: flex; gap: 6px; }
+  .tab { background: #0e1529; border: 1px solid var(--line); color: var(--muted); border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: #06121f; background: var(--accent); border-color: var(--accent); font-weight: 700; }
+  svg { width: 100%; height: auto; display: block; margin-top: 8px; overflow: visible; }
+  .gridline { stroke: var(--line); stroke-width: 1; stroke-dasharray: 4 6; }
+  .axis { fill: var(--muted); font-size: 11px; }
+  .line { fill: none; stroke: var(--accent); stroke-width: 2.4; stroke-linejoin: round; stroke-linecap: round; }
+  .empty { color: var(--muted); text-align: center; padding: 46px 10px; font-size: 14px; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 26px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Air Quality · Smart Air Purifier Q200</h1>
+      <div class="sub">Live PM2.5 from the purifier's sensor · one reading persisted per minute</div>
+    </div>
+    <div class="live"><span class="dot" id="dot"></span><span id="liveText">Connecting…</span></div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Current PM2.5</h2>
+      <div class="big"><span class="value" id="pm">—</span><span class="unit">µg/m³</span></div>
+      <span class="badge" id="badge">Waiting for data</span>
+      <div class="bar"><div class="marker" id="marker" style="left:0%"></div></div>
+      <div class="scale"><span>0</span><span>50</span><span>100</span><span>150</span><span>200+</span></div>
+    </div>
+
+    <div class="card">
+      <h2>Last 24 hours</h2>
+      <div class="stats">
+        <div class="stat"><div class="k">Average</div><div class="v" id="avg">—</div></div>
+        <div class="stat"><div class="k">Lowest</div><div class="v" id="min">—</div></div>
+        <div class="stat"><div class="k">Highest</div><div class="v" id="max">—</div></div>
+        <div class="stat"><div class="k">Readings</div><div class="v" id="count">—</div></div>
+      </div>
+      <div class="chips" id="chips"></div>
+    </div>
+  </div>
+
+  <div class="card chartcard">
+    <div class="chart-head">
+      <h2 style="margin:0">PM2.5 history</h2>
+      <div class="tabs">
+        <button class="tab" data-hours="1">1h</button>
+        <button class="tab active" data-hours="6">6h</button>
+        <button class="tab" data-hours="24">24h</button>
+      </div>
+    </div>
+    <div id="chart"></div>
+  </div>
+
+  <footer>Updated live over MQTT · data stored locally in SQLite · <span id="updated"></span></footer>
+</div>
+
+<script>
+const el = (id) => document.getElementById(id);
+let history = [];
+let windowHours = 6;
+
+function category(v) {
+  if (v == null) return { label: 'Waiting for data', color: '#93a1c4', bg: '#93a1c422' };
+  if (v <= 50)  return { label: 'Good', color: '#22c55e', bg: '#22c55e22' };
+  if (v <= 100) return { label: 'Moderate', color: '#eab308', bg: '#eab30822' };
+  if (v <= 150) return { label: 'Unhealthy for sensitive groups', color: '#f97316', bg: '#f9731622' };
+  if (v <= 200) return { label: 'Unhealthy', color: '#ef4444', bg: '#ef444422' };
+  if (v <= 300) return { label: 'Very unhealthy', color: '#a855f7', bg: '#a855f722' };
+  return { label: 'Hazardous', color: '#7f1d1d', bg: '#ef444433' };
+}
+
+function statusText(s) {
+  if (s && s.mqtt === 'connected' && s.subscribed) return 'Live';
+  if (s && s.mqtt === 'connected') return 'Connected';
+  if (s && s.mqtt === 'reconnecting') return 'Reconnecting…';
+  return 'Connecting…';
+}
+
+function renderSnapshot(data) {
+  const s = data.status || {};
+  const latest = data.latest || null;
+  const live = s.mqtt === 'connected' && s.subscribed;
+  el('dot').className = 'dot ' + (live ? 'on' : (s.mqtt === 'reconnecting' ? '' : 'off'));
+  el('liveText').textContent = statusText(s);
+
+  const pm = latest ? latest.pm25 : null;
+  const cat = category(pm);
+  el('pm').textContent = pm == null ? '—' : Math.round(pm);
+  el('pm').style.color = cat.color;
+  el('badge').textContent = cat.label;
+  el('badge').style.color = cat.color;
+  el('badge').style.background = cat.bg;
+  el('marker').style.left = Math.min(100, (pm == null ? 0 : pm / 200 * 100)) + '%';
+  el('updated').textContent = latest
+    ? new Date(latest.recorded_at).toLocaleString() + ' · source: ' + (latest.source || 'mqtt')
+    : 'no readings yet';
+
+  const sum = data.summary_24h || {};
+  el('avg').textContent = sum.avg_pm25 == null ? '—' : sum.avg_pm25;
+  el('min').textContent = sum.min_pm25 == null ? '—' : sum.min_pm25;
+  el('max').textContent = sum.max_pm25 == null ? '—' : sum.max_pm25;
+  el('count').textContent = sum.total == null ? '—' : sum.total;
+
+  const chips = [];
+  if (latest && latest.is_on !== null && latest.is_on !== undefined) chips.push(['Power', latest.is_on ? 'On' : 'Off']);
+  if (latest && latest.fan_speed != null) chips.push(['Fan', latest.fan_speed]);
+  if (latest && latest.mode) chips.push(['Mode', latest.mode]);
+  if (latest && latest.child_lock !== null && latest.child_lock !== undefined) chips.push(['Child lock', latest.child_lock ? 'On' : 'Off']);
+  if (latest && latest.filter_life != null) chips.push(['Filter life', latest.filter_life + '%']);
+  el('chips').innerHTML = chips.map(([k, v]) => `<span class="chip">${k}: <b>${v}</b></span>`).join('');
+}
+
+function renderChart() {
+  const rows = history.filter(r => r.minute * 1000 >= Date.now() - windowHours * 3600 * 1000);
+  const host = el('chart');
+  if (!rows.length) {
+    host.innerHTML = '<div class="empty">No readings in this window yet — collecting…</div>';
+    return;
+  }
+  const W = 1000, H = 260, L = 44, R = 12, T = 14, B = 26;
+  const iw = W - L - R, ih = H - T - B;
+  const first = rows[0].minute * 1000, last = rows[rows.length - 1].minute * 1000;
+  const span = Math.max(1, last - first);
+  const maxV = Math.max(100, ...rows.map(r => r.pm25));
+  const yMax = Math.ceil(maxV / 50) * 50;
+  const x = (m) => L + ((m * 1000 - first) / span) * iw;
+  const y = (v) => T + ih - (v / yMax) * ih;
+  const pts = rows.map(r => `${x(r.minute).toFixed(1)},${y(r.pm25).toFixed(1)}`);
+  const line = 'M' + pts.join(' L');
+  const area = `${line} L${x(rows[rows.length-1].minute).toFixed(1)},${T+ih} L${x(rows[0].minute).toFixed(1)},${T+ih} Z`;
+  let grid = '';
+  for (let v = 0; v <= yMax; v += 50) {
+    const gy = y(v);
+    grid += `<line class="gridline" x1="${L}" y1="${gy}" x2="${W-R}" y2="${gy}"/>`;
+    grid += `<text class="axis" x="${L-8}" y="${gy+4}" text-anchor="end">${v}</text>`;
+  }
+  const t0 = new Date(first).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+  const t1 = new Date(last).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+  grid += `<text class="axis" x="${L}" y="${H-4}">${t0}</text>`;
+  grid += `<text class="axis" x="${W-R}" y="${H-4}" text-anchor="end">${t1}</text>`;
+  const dots = rows.map(r => {
+    const c = category(r.pm25);
+    return `<circle cx="${x(r.minute).toFixed(1)}" cy="${y(r.pm25).toFixed(1)}" r="3" fill="${c.color}" opacity="0.9"><title>${new Date(r.minute*1000).toLocaleString()} — ${Math.round(r.pm25)} µg/m³ (avg ${Math.round(r.avg_pm25)})</title></circle>`;
+  }).join('');
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="PM2.5 history">
+    <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </linearGradient></defs>
+    ${grid}
+    <path d="${area}" fill="url(#fade)"/>
+    <path class="line" d="${line}"/>
+    ${dots}
+  </svg>`;
+}
+
+async function load() {
+  try {
+    const [latestRes, histRes] = await Promise.all([
+      fetch('/api/latest').then(r => r.json()),
+      fetch('/api/history?hours=' + windowHours).then(r => r.json())
+    ]);
+    renderSnapshot(latestRes);
+    history = histRes.readings || [];
+    renderChart();
+  } catch (e) { console.warn('poll failed', e); }
+}
+
+document.querySelectorAll('.tab').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    windowHours = Number(btn.dataset.hours);
+    await load();
+  });
+});
+
+function connect() {
+  const src = new EventSource('/api/stream');
+  src.onmessage = (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type === 'reading' || msg.type === 'state') {
+      renderSnapshot(msg);
+      if (msg.data) {
+        const idx = history.findIndex(r => r.minute === msg.data.minute);
+        if (idx >= 0) history[idx] = msg.data; else history.push(msg.data);
+        renderChart();
+      }
+    } else if (msg.type === 'snapshot') {
+      renderSnapshot(msg);
+      load();
+    }
+  };
+  src.onerror = () => { /* EventSource reconnects by itself; polling is a fallback */ };
+}
+load();
+connect();
+setInterval(load, 60000);
+</script>
+</body>
+</html>

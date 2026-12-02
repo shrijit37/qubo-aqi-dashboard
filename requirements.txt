@@ -1,0 +1,2 @@
+qubopy[mqtt]==0.3.2
+aiohttp>=3.9,<4

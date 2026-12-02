@@ -4,6 +4,7 @@ import { category, dateTimeLabel, timeLabel } from '../lib/format'
 import { useLive } from '../hooks/useLive'
 import LineChart from '../components/LineChart'
 import StatBento from '../components/StatBento'
+import AqiCrystalBall from '../components/AqiCrystalBall'
 import { Link } from 'react-router-dom'
 
 const HOURS = [1, 6, 24]
@@ -66,7 +67,6 @@ export default function Dashboard() {
   const cat = category(latest?.pm25 ?? null)
   const pm = latest?.pm25
   const pct = pm == null ? 0 : Math.min(100, (pm / 250) * 100)
-  const circumference = 2 * Math.PI * 86
 
   const chart = useMemo(() => {
     const cutoff = Date.now() - windowHours * 3600 * 1000
@@ -155,21 +155,7 @@ export default function Dashboard() {
             <span>0</span><span>50</span><span>100</span><span>150</span><span>200+</span>
           </div>
         </div>
-        <div className="gauge">
-          <svg viewBox="0 0 208 208">
-            <circle className="track" cx="104" cy="104" r="86" />
-            <circle
-              className="arc"
-              cx="104" cy="104" r="86"
-              strokeDasharray={`${((pct / 100) * circumference).toFixed(1)} ${circumference.toFixed(1)}`}
-            />
-          </svg>
-          <div className="gauge-center">
-            <span className="gauge-value">{pm == null ? '—' : Math.round(pm)}</span>
-            <span className="gauge-unit">µg/m³</span>
-            <span className="gauge-tag">PM2.5</span>
-          </div>
-        </div>
+        <AqiCrystalBall pm25={pm} />
       </section>
 
       <StatBento stats={stats} columns={4} rowHeight={104} glowColor={cat.color} />

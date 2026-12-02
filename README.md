@@ -37,6 +37,13 @@ indoor-vs-outdoor insights.
   powers all stat tiles on both pages: cursor-following spotlight, border glow,
   click ripples, staggered intro, and a live sparkline on the 24h average card.
   Its stock theme is remapped onto the AQ night palette in `StatBento.jsx`.
+- **CrystalizedBall** from [`@react-bits/CrystalizedBall-JS-CSS`](https://reactbits.dev)
+  replaces the dashboard gauge with a live WebGL orb (`ogl`). `AqiCrystalBall`
+  overlays the current US AQI / PM2.5 reading, while `src/lib/aqiBall.js` maps
+  the reading to the orb: the EPA category colour fades in over ~1.8 s, the
+  preset and dust motion follow the band, and crackle, glow, sparks, particle
+  count and speed rise continuously with AQI. It respects reduced-motion and
+  pauses off-screen, and keeps the reading readable even without WebGL.
 - **PWA**: web manifest, 192/512px + maskable icons, `apple-touch-icon`, and a
   service worker that caches only the app shell. `/api/*` and `/healthz` are
   never cached, so live readings always come from the server.

@@ -26,7 +26,9 @@ indoor-vs-outdoor insights.
   for local development. Signing out also advances a server-side revocation
   generation, so a copied cookie stops working immediately (every device is
   signed out, which is fine for this single-user app). Every cookie-authenticated
-  write (not just login/sign-out) requires an exact same-origin `Origin`;
+  write (not just login/sign-out) requires an `Origin` whose host matches the
+  request host; the scheme is intentionally not compared because a TLS-terminating
+  proxy makes the browser's `https://` Origin look like plain HTTP to the app.
   Basic-auth scripts are exempt because they never receive cookies. Login and
   Basic failures share a per-address, per-account throttle map, so guesses for
   one account cannot consume another account's bucket.

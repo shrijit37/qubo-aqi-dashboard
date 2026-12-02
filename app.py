@@ -611,9 +611,15 @@ def request_is_https(request: web.Request) -> bool:
 def same_origin_request(request: web.Request) -> bool:
     """Require an explicit ``Origin`` that matches this deployment.
 
-    Browsers send ``Origin`` on every same-origin POST, so the in-app login and
-    sign-out keep working. A missing or spoofed ``Referer`` is never trusted,
-    and a caller that suppresses ``Origin`` is rejected instead of failing open.
+    Browsers send ``Origin`` on every same-origin POST, so in-app writes keep
+    working. A missing or spoofed ``Referer`` is never trusted, and a caller
+    that suppresses ``Origin`` is rejected instead of failing open.
+
+    The *host* match is the CSRF boundary. The scheme is deliberately not
+    compared: behind a TLS-terminating proxy the app sees plain HTTP while the
+    browser legitimately sends ``https://``, which would reject every valid
+    write (including Set location) as "cross-site". An attacker cannot forge an
+    Origin carrying the victim's host from another site.
     """
     origin = request.headers.get("Origin")
     if not origin:
@@ -622,9 +628,8 @@ def same_origin_request(request: web.Request) -> bool:
         parsed = urlsplit(origin)
     except ValueError:
         return False
-    expected_scheme = "https" if request_is_https(request) else "http"
     return (
-        parsed.scheme == expected_scheme
+        parsed.scheme in ("http", "https")
         and bool(parsed.netloc)
         and parsed.netloc == request.host
     )

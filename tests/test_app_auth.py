@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 from unittest.mock import AsyncMock, patch
 
 from aiohttp import encode_basic_auth, web
@@ -310,6 +311,21 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
             headers={"Origin": self.origin},
         )
         self.assertEqual(good.status, 200)
+
+    async def test_https_origin_is_accepted_behind_tls_proxy(self):
+        await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
+        )
+        # Traefik terminates TLS, so aiohttp sees an http request while the
+        # browser sends https:// for the same host. This must not be a 403.
+        host = urlsplit(self.origin).netloc
+        proxied = await self.client.post(
+            "/api/location", json={"name": "home"},
+            headers={"Origin": f"https://{host}"},
+        )
+        self.assertEqual(proxied.status, 200)
 
     async def test_basic_auth_writes_do_not_need_origin(self):
         response = await self.client.post(

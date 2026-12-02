@@ -161,7 +161,7 @@ export default function Insights() {
       label: 'Indoor · now', large: true, color: '#38bdf8',
       icon: <Icon><><path d="M4 10h11a3 3 0 1 0-3-3" /><path d="M4 14h13a3 3 0 1 1-3 3" /></></Icon>,
       value: inPm == null ? '—' : Math.round(inPm), unit: 'µg/m³',
-      note: `US AQI ${category(inPm).aqi ?? '—'}${latest ? ` · ${dateTimeLabel(new Date(latest.recorded_at).getTime())}` : ''}`,
+      note: `AQI ${category(inPm).aqi ?? '—'}${latest ? ` · ${dateTimeLabel(new Date(latest.recorded_at).getTime())}` : ''}`,
     },
     {
       label: 'Outdoor · now', large: true, color: '#a855f7',
@@ -248,7 +248,7 @@ export default function Insights() {
           </div>
         </div>
         <div className="loc-badges">
-          <span className="badge-inline">Outdoor US AQI <b>{current?.us_aqi != null ? Math.round(current.us_aqi) : '—'}</b></span>
+          <span className="badge-inline">Outdoor AQI <b>{current?.us_aqi != null ? Math.round(current.us_aqi) : '—'}</b></span>
           <span className="badge-inline">Open-Meteo · CAMS</span>
         </div>
       </div>

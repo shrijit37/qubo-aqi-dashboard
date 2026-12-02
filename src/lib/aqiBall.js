@@ -1,4 +1,4 @@
-import { aqiBand, category, pm25ToAqi } from './format'
+import { aqiBand, categoryFromAqi, pm25ToAqi } from './format'
 
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v))
 
@@ -68,15 +68,18 @@ export const mixColors = (from, to, t) => {
  * The band picks the overall preset; severity (AQI on the 0-500 scale) then
  * scales the energy continuously, so dirtier air looks busier and denser.
  */
-export function ballLook(pm25) {
-  const aqi = pm25ToAqi(pm25)
+export function ballLook(pm25, providedAqi) {
+  // Indoor readings are converted from PM2.5; outdoor ones already carry an
+  // AQI index from Open-Meteo, so show that same number as the Insights page.
+  const supplied = providedAqi == null ? null : Number(providedAqi)
+  const aqi = Number.isFinite(supplied) ? supplied : pm25ToAqi(pm25)
   const band = aqiBand(aqi)
   const look = BAND_LOOKS[band]
   // 25 AQI ≈ clean air, 300 ≈ the top of "very unhealthy"; cap beyond that.
-  const severity = aqi == null ? 0 : clamp((aqi - 25) / 275, 0, 1)
+  const severity = aqi == null || !Number.isFinite(aqi) ? 0 : clamp((aqi - 25) / 275, 0, 1)
   const add = (base, scale, max) => clamp(base + severity * scale, 0, max)
 
-  const info = category(pm25)
+  const info = categoryFromAqi(aqi)
 
   return {
     aqi,

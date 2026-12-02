@@ -16,7 +16,7 @@ const Icon = ({ children }) => (
 )
 
 export default function Dashboard() {
-  const { status, latest: liveLatest, summary: liveSummary, subscribe } = useLive()
+  const { status, latest: liveLatest, summary: liveSummary, outdoorCurrent, subscribe } = useLive()
   const [history, setHistory] = useState([])
   const [windowHours, setWindowHours] = useState(6)
   const [localLatest, setLocalLatest] = useState(null)
@@ -145,7 +145,7 @@ export default function Dashboard() {
           <p className="note">{cat.note}</p>
           <div className="scale-head">
             <span>
-              US AQI <b style={{ color: cat.color }}>{cat.aqi ?? '—'}</b>
+              AQI <b style={{ color: cat.color }}>{cat.aqi ?? '—'}</b>
               <span className="scale-head-sub"> · {Math.round(pm)} µg/m³</span>
             </span>
             <span>{latest ? timeLabel(new Date(latest.recorded_at).getTime()) : '—'}</span>
@@ -155,7 +155,11 @@ export default function Dashboard() {
             <span>0</span><span>50</span><span>100</span><span>150</span><span>200+</span>
           </div>
         </div>
-        <AqiCrystalBall pm25={pm} />
+        <AqiCrystalBall
+          indoorPm25={pm}
+          outdoorPm25={outdoorCurrent?.pm25 ?? null}
+          outdoorAqi={outdoorCurrent?.us_aqi ?? null}
+        />
       </section>
 
       <StatBento stats={stats} columns={4} rowHeight={104} glowColor={cat.color} />

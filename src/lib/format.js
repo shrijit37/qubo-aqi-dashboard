@@ -10,7 +10,7 @@ const PM25_BREAKPOINTS = [
   { cLow: 350.5, cHigh: 500.4, aLow: 401, aHigh: 500 },
 ]
 
-/** Convert a PM2.5 concentration (µg/m³) into a US AQI value. */
+/** Convert a PM2.5 concentration (µg/m³) into an AQI value. */
 export function pm25ToAqi(pm) {
   if (pm == null || !Number.isFinite(Number(pm))) return null
   const c = Math.round(Number(pm) * 10) / 10 // EPA truncates to one decimal
@@ -67,9 +67,8 @@ export function band(v) {
   return aqiBand(pm25ToAqi(v))
 }
 
-/** Full presentation info for a PM2.5 reading, including its US AQI value. */
-export function category(v) {
-  const aqi = pm25ToAqi(v)
+/** Full presentation info for an AQI index value. */
+export function categoryFromAqi(aqi) {
   const key = aqiBand(aqi)
   if (key === 'waiting') {
     return {
@@ -79,6 +78,11 @@ export function category(v) {
   }
   const level = LEVELS[key]
   return { ...level, bg: `${level.color}22`, aqi }
+}
+
+/** Full presentation info for a PM2.5 reading, including its AQI value. */
+export function category(v) {
+  return categoryFromAqi(pm25ToAqi(v))
 }
 
 export function statusText(s) {

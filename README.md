@@ -13,7 +13,7 @@ indoor-vs-outdoor insights.
   (`aqiStatus` events carry `{"PM25": "205"}`).
 - Stores the latest sample for each UTC minute in `/data/aqi.sqlite3`. A REST
   shadow refresh guarantees one row per minute even if MQTT is quiet.
-- Fetches outdoor PM2.5 / US AQI from Open-Meteo (CAMS) for a GPS- or
+- Fetches outdoor PM2.5 / AQI from Open-Meteo (CAMS) for a GPS- or
   search-selected location, stored as exact coordinates in SQLite.
 - A single aiohttp service serves the built React app, all `/api/*` routes,
   `/insights` (client-side route), the SSE stream, and the PWA assets.
@@ -27,7 +27,7 @@ indoor-vs-outdoor insights.
   concentration in µg/m³ is converted to a 0–500 AQI index, which then drives
   the category, the official EPA colour (green / yellow / orange / red / purple
   / maroon) and the standard health guidance. The computed AQI is shown next to
-  the reading on both pages, using the same scale as Open-Meteo's outdoor US AQI.
+  the reading on both pages, using the same scale as Open-Meteo's outdoor AQI.
 - **Dither** background from [`@react-bits/Dither-JS-CSS`](https://reactbits.dev/backgrounds/dither)
   (installed from the react-bits shadcn registry), tuned to the dark AQ palette:
   slow, low-contrast waves with pointer reveal and click ripples. Its muted
@@ -39,11 +39,13 @@ indoor-vs-outdoor insights.
   Its stock theme is remapped onto the AQ night palette in `StatBento.jsx`.
 - **CrystalizedBall** from [`@react-bits/CrystalizedBall-JS-CSS`](https://reactbits.dev)
   replaces the dashboard gauge with a live WebGL orb (`ogl`). `AqiCrystalBall`
-  overlays the current US AQI / PM2.5 reading, while `src/lib/aqiBall.js` maps
-  the reading to the orb: the EPA category colour fades in over ~1.8 s, the
-  preset and dust motion follow the band, and crackle, glow, sparks, particle
-  count and speed rise continuously with AQI. It respects reduced-motion and
-  pauses off-screen, and keeps the reading readable even without WebGL.
+  overlays the current AQI / PM2.5 reading; tap it to switch between the
+  purifier's indoor reading and the outdoor AQI. `src/lib/aqiBall.js` maps the
+  reading to the orb: the EPA category colour and all shader values ease over
+  ~1.6 s, the preset and dust motion follow the band, and crackle, glow, sparks,
+  particle count and speed rise continuously with AQI. It respects
+  reduced-motion and pauses off-screen, and keeps the reading readable even
+  without WebGL.
 - **PWA**: web manifest, 192/512px + maskable icons, `apple-touch-icon`, and a
   service worker that caches only the app shell. `/api/*` and `/healthz` are
   never cached, so live readings always come from the server.

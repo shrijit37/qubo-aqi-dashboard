@@ -202,5 +202,37 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["Cache-Control"], "public, max-age=31536000, immutable")
 
 
+class SecretStore:
+    def __init__(self):
+        self.values = {}
+
+    def get_setting(self, key, default=None):
+        return self.values.get(key, default)
+
+    def set_setting(self, key, value):
+        self.values[key] = value
+
+
+class SessionSecretTests(unittest.TestCase):
+    def test_generated_secret_is_persisted(self):
+        with patch.dict(os.environ, {}, clear=True):
+            store = SecretStore()
+            dashboard.ensure_session_secret(store)
+            first = os.environ["AQI_SESSION_SECRET"]
+            self.assertGreaterEqual(len(first), 32)
+            self.assertEqual(store.values["session_secret"], first)
+
+            del os.environ["AQI_SESSION_SECRET"]
+            dashboard.ensure_session_secret(store)
+            self.assertEqual(os.environ["AQI_SESSION_SECRET"], first)
+
+    def test_explicit_secret_wins(self):
+        with patch.dict(os.environ, {"AQI_SESSION_SECRET": "x" * 40}, clear=True):
+            store = SecretStore()
+            dashboard.ensure_session_secret(store)
+            self.assertEqual(os.environ["AQI_SESSION_SECRET"], "x" * 40)
+            self.assertEqual(store.values, {})
+
+
 if __name__ == "__main__":
     unittest.main()

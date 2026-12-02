@@ -1,7 +1,9 @@
 import asyncio
 import ipaddress
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -383,6 +385,21 @@ class ClientAddressTests(unittest.TestCase):
         with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
             request = self.Request("172.18.0.1", "not-an-ip")
             self.assertEqual(dashboard.client_address(request), "172.18.0.1")
+
+
+class StoreSampleTimeTests(unittest.TestCase):
+    def test_state_poll_does_not_rewrite_sample_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = dashboard.Store(Path(tmp) / "aqi.sqlite3")
+            try:
+                sample_ts = 1_700_000_000
+                store.record(42, "mqtt", {}, ts=sample_ts)
+                recorded_at = store.latest()["recorded_at"]
+                store.update_state({"is_on": True, "source": "rest"}, ts=sample_ts + 30)
+                self.assertEqual(store.latest()["recorded_at"], recorded_at)
+                self.assertTrue(store.latest()["is_on"])
+            finally:
+                store.close()
 
 
 class ForwardedProtoTests(unittest.TestCase):

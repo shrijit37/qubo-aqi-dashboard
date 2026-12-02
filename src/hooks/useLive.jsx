@@ -4,6 +4,8 @@ import { readCachedValue, writeCache } from '../lib/cache'
 
 const LiveContext = createContext(null)
 const SNAPSHOT_KEY = 'snapshot'
+// Beyond this age a "latest" reading is old news, not a live feed.
+const STALE_READING_MS = 3 * 60 * 1000
 
 /** Timestamp of the actual reading in a payload, for honest "cached" ages. */
 function readingTime(data) {
@@ -74,11 +76,15 @@ export function LiveProvider({ children }) {
     }
     if (data.type === 'outdoor') setOutdoorPulse((value) => value + 1)
 
-    // Only a message carrying a real reading may claim a live connection.
-    // Opening the stream and receiving keepalives/outdoor updates is not a
-    // reading: cached data must stay visibly stale until fresh data arrives.
-    if (patch.latest) setConnection('live')
-    if (Object.keys(patch).length) commit(patch, readingTime(data))
+    // Only a *fresh* real reading may claim a live connection. Opening the
+    // stream, receiving keepalives, or replaying an old snapshot/state must not
+    // hide the cached-data markers while the readings themselves are stale.
+    const stamp = readingTime(data)
+    if (patch.latest) {
+      const fresh = stamp != null && Date.now() - stamp <= STALE_READING_MS
+      setConnection((current) => (fresh ? 'live' : current === 'live' ? 'reconnecting' : current))
+    }
+    if (Object.keys(patch).length) commit(patch, stamp)
     listeners.current.forEach((listener) => {
       try { listener(data) } catch { /* a listener must not break the stream */ }
     })

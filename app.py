@@ -225,16 +225,19 @@ class Store:
         return self.conn.execute("SELECT 1 FROM readings WHERE minute = ?", (minute_key(ts),)).fetchone() is not None
 
     def update_state(self, state: dict[str, Any], ts: float | None = None) -> None:
+        # recorded_at is the sample time, not the device-state poll time.
+        # Overwriting it on every REST shadow poll would make a stale PM2.5
+        # reading look freshly measured to the cached-age UI.
         self.conn.execute(
             """
-            UPDATE readings SET recorded_at = ?, source = ?,
+            UPDATE readings SET source = ?,
                 is_on = COALESCE(?, is_on), fan_speed = COALESCE(?, fan_speed),
                 mode = COALESCE(?, mode), child_lock = COALESCE(?, child_lock),
                 filter_life = COALESCE(?, filter_life)
             WHERE minute = ?
             """,
             (
-                utc_iso(ts), state.get("source", "rest"),
+                state.get("source", "rest"),
                 self._flag(state.get("is_on")), state.get("fan_speed"), state.get("mode"),
                 self._flag(state.get("child_lock")), state.get("filter_life"), minute_key(ts),
             ),

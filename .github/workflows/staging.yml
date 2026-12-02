@@ -17,7 +17,13 @@ permissions:
 
 jobs:
   deploy:
+    # workflow_dispatch cannot be filtered by branch in the trigger. Guard the
+    # job too, so a dispatch from any other ref cannot reach the secrets.
+    if: github.ref == 'refs/heads/pwa-hardening'
     runs-on: ubuntu-latest
+    # Configure required reviewers in repository settings so deployments need
+    # approval. Secrets also resolve from this environment when defined there.
+    environment: staging
     steps:
       # Always pin Coolify to the intended staging branch, including manual runs.
       - name: Point Coolify staging at pwa-hardening
@@ -49,4 +55,5 @@ jobs:
           curl -fsS -X POST \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
             "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true"
-          echo "::notice::Staging deploy queued from pwa-hardening (${GITHUB_SHA})."
+          # GITHUB_SHA is the dispatched ref, not the commit Coolify will build.
+          echo "::notice::Staging deploy queued from pwa-hardening."

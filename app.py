@@ -91,11 +91,21 @@ def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
     return tuple(networks)
 
 
+# Addresses that identify infrastructure, never a browser. Skipping these on
+# the right of X-Forwarded-For keeps one shared proxy from collapsing every
+# real client into a single rate-limit bucket.
+_INFRA_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
 TRUSTED_PROXIES = _trusted_proxy_networks()
-try:
-    TRUSTED_PROXY_COUNT = max(1, int(os.getenv("AQI_TRUSTED_PROXY_COUNT", "1")))
-except (TypeError, ValueError):
-    TRUSTED_PROXY_COUNT = 1
 if not TRUSTED_PROXIES:
     LOG.warning(
         "AQI_TRUSTED_PROXIES is unset; forwarded address/proto headers are ignored. "
@@ -650,20 +660,29 @@ def client_address(request: web.Request) -> str:
     peer = request.remote or "unknown"
     if not trusted_peer(request):
         return peer
-    # The proxy controls this header. Skip the configured number of trusted
-    # hops on the right (each proxy appends one) to get the real client; with a
-    # chain of proxies the last entry would otherwise be another proxy IP.
     forwarded = request.headers.get("X-Forwarded-For", "")
     hops = [hop.strip()[:64] for hop in forwarded.split(",") if hop.strip()]
-    index = -TRUSTED_PROXY_COUNT if TRUSTED_PROXY_COUNT <= len(hops) else 0
-    candidate = hops[index] if hops else ""
-    try:
-        if candidate:
-            ipaddress.ip_address(candidate)
-            return candidate
-    except ValueError:
-        pass
+    # The trusted edge appends the client it actually saw. Walk from the right
+    # and ignore infrastructure hops (other proxies in the chain) so the key
+    # is the real client, not a shared proxy address. Walking from the right
+    # also ignores client-supplied XFF prefixes, which a spoofing client can
+    # inject; only entries added by the trusted edge are considered.
+    for hop in reversed(hops):
+        if not is_infrastructure_address(hop):
+            return hop
     return peer
+
+
+def is_infrastructure_address(value: str) -> bool:
+    """True when an XFF entry cannot identify a browser client."""
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return True
+    return (
+        any(ip in network for network in _INFRA_NETWORKS)
+        or any(ip in network for network in TRUSTED_PROXIES)
+    )
 
 
 def session_version(request: web.Request) -> int:

@@ -405,10 +405,18 @@ class ClientAddressTests(unittest.TestCase):
     def test_only_configured_proxy_may_set_client_address(self):
         proxy = (ipaddress.ip_network("172.18.0.0/16"),)
         with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
+            # The rightmost hop is an infrastructure proxy and must be skipped:
+            # keying on it would lock out every real client behind that proxy.
             trusted = self.Request("172.18.0.1", "203.0.113.9, 10.0.0.1")
-            self.assertEqual(dashboard.client_address(trusted), "10.0.0.1")
+            self.assertEqual(dashboard.client_address(trusted), "203.0.113.9")
             other_container = self.Request("10.0.0.5", "198.51.100.7")
             self.assertEqual(dashboard.client_address(other_container), "10.0.0.5")
+
+    def test_spoofed_xff_prefix_cannot_override_real_client(self):
+        proxy = (ipaddress.ip_network("172.18.0.0/16"),)
+        with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
+            request = self.Request("172.18.0.1", "1.2.3.4, 203.0.113.9")
+            self.assertEqual(dashboard.client_address(request), "203.0.113.9")
 
     def test_malformed_forwarded_for_is_ignored(self):
         proxy = (ipaddress.ip_network("172.18.0.0/16"),)
@@ -416,13 +424,12 @@ class ClientAddressTests(unittest.TestCase):
             request = self.Request("172.18.0.1", "not-an-ip")
             self.assertEqual(dashboard.client_address(request), "172.18.0.1")
 
-    def test_multi_proxy_chain_skips_configured_trusted_hops(self):
+    def test_multi_proxy_chain_skips_trusted_and_private_hops(self):
         proxies = (
             ipaddress.ip_network("172.18.0.0/16"),
             ipaddress.ip_network("10.0.0.0/8"),
         )
-        with patch.object(dashboard, "TRUSTED_PROXIES", proxies), \
-             patch.object(dashboard, "TRUSTED_PROXY_COUNT", 2):
+        with patch.object(dashboard, "TRUSTED_PROXIES", proxies):
             request = self.Request("10.0.0.2", "203.0.113.9, 198.51.100.4, 172.18.0.1")
             self.assertEqual(dashboard.client_address(request), "198.51.100.4")
 

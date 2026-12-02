@@ -169,7 +169,6 @@ image, so production needs only one container.
 | `AQI_SESSION_DAYS` | `30` | How long an installed PWA stays signed in |
 | `AQI_SESSION_SECRET` | generated | Cookie signing key; generated once and stored in the database when unset. Rotate it to revoke every session |
 | `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For`/`X-Forwarded-Proto` may be trusted (e.g. `172.18.0.0/16`). Private peers are **not** trusted implicitly; set this when behind a reverse proxy, especially when it terminates TLS |
-| `AQI_TRUSTED_PROXY_COUNT` | `1` | How many trusted hops to skip from the right of `X-Forwarded-For` when finding the real client behind a proxy chain |
 | `APP_ENV` (build arg) | auto | `staging` when built from the `pwa-hardening` branch (`COOLIFY_BRANCH`/`GITHUB_REF_NAME`) or when explicitly set; otherwise `production`, so production never claims to be staging |
 | `APP_COMMIT` (build arg) | — | Git SHA shown in the footer. In Coolify, enable **Advanced → Build → Source commit availability** so `SOURCE_COMMIT` is present during the build; Vite also accepts `GITHUB_SHA`/`APP_COMMIT` or local git metadata |
 | `LOG_LEVEL` | `INFO` | Logging level |

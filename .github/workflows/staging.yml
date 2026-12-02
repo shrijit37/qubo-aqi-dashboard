@@ -1,11 +1,11 @@
 name: Deploy staging
 
-# Only the designated staging branch may repoint the shared staging app.
-# Feature-branch pushes must never replace what is running on staging.
+# The pwa-hardening branch is the source of truth for the shared staging app.
+# Only pushes to this branch automatically update staging.
 on:
   push:
     branches:
-      - staging
+      - pwa-hardening
   workflow_dispatch:
 
 concurrency:
@@ -19,11 +19,10 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      # Even a manual dispatch is pinned to the staging branch, so a feature
-      # branch cannot accidentally become the staging deployment.
-      - name: Point Coolify staging at the staging branch
+      # Always pin Coolify to the intended staging branch, including manual runs.
+      - name: Point Coolify staging at pwa-hardening
         env:
-          STAGING_BRANCH: staging
+          STAGING_BRANCH: pwa-hardening
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
           COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
@@ -50,4 +49,4 @@ jobs:
           curl -fsS -X POST \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
             "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true"
-          echo "::notice::Staging deploy queued from the staging branch (${GITHUB_SHA})."
+          echo "::notice::Staging deploy queued from pwa-hardening (${GITHUB_SHA})."

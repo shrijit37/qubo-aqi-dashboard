@@ -27,6 +27,7 @@ SESSION_COOKIE = "aqi_session"
 DEFAULT_SESSION_DAYS = 30
 MAX_SESSION_DAYS = 365
 _PARTIAL_CONFIG_WARNED = False
+_NO_CREDENTIALS_WARNED = False
 
 
 def auth_enabled() -> bool:
@@ -35,7 +36,7 @@ def auth_enabled() -> bool:
     A half-configured deployment (only one of the two variables present) fails
     closed and keeps the API protected instead of silently exposing it.
     """
-    global _PARTIAL_CONFIG_WARNED
+    global _PARTIAL_CONFIG_WARNED, _NO_CREDENTIALS_WARNED
     user = os.getenv("AQI_USERNAME")
     password = os.getenv("AQI_PASSWORD")
     if bool(user) != bool(password):
@@ -46,7 +47,17 @@ def auth_enabled() -> bool:
             )
             _PARTIAL_CONFIG_WARNED = True
         return True
-    return bool(user and password)
+    if user and password:
+        return True
+    if os.getenv("AQI_AUTH_DISABLED") == "1":
+        return False
+    if not _NO_CREDENTIALS_WARNED:
+        LOG.error(
+            "No dashboard credentials configured; refusing to expose the private API. "
+            "Set AQI_AUTH_DISABLED=1 only for local development."
+        )
+        _NO_CREDENTIALS_WARNED = True
+    return True
 
 
 def session_days() -> int:

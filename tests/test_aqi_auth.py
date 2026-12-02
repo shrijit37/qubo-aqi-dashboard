@@ -57,6 +57,9 @@ class CredentialTests(unittest.TestCase):
         with patch.dict(os.environ, {"AQI_PASSWORD": "secret"}, clear=True):
             self.assertTrue(auth_enabled())
         with patch.dict(os.environ, {}, clear=True):
+            # Missing both credentials also fails closed unless explicitly opted out.
+            self.assertTrue(auth_enabled())
+        with patch.dict(os.environ, {"AQI_AUTH_DISABLED": "1"}, clear=True):
             self.assertFalse(auth_enabled())
         with patch.dict(os.environ, CREDENTIALS, clear=True):
             self.assertTrue(auth_enabled())

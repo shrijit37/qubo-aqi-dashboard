@@ -21,7 +21,9 @@ indoor-vs-outdoor insights.
   screen and keeps a signed, HttpOnly session cookie for 30 days
   (`AQI_SESSION_DAYS`). A network blip never signs you out; only a real 401 or
   an expired session does. Legacy HTTP Basic auth is still accepted for scripts
-  and monitoring.
+  and monitoring. If only one credential is present the API fails closed; if
+  both are absent the API also stays closed unless `AQI_AUTH_DISABLED=1` is set
+  for local development.
 
 ## Frontend
 
@@ -110,8 +112,9 @@ image, so production needs only one container.
 | `STATIC_DIR` | `./dist` | Built frontend directory (`/app/dist` in Docker) |
 | `PORT` | `3000` | HTTP port |
 | `REFRESH_INTERVAL` | `30` | Seconds between `aqiRefresh` commands |
-| `AQI_USERNAME` | — | Dashboard login username (auth disabled if unset) |
-| `AQI_PASSWORD` | — | Dashboard login password |
+| `AQI_USERNAME` | — | Dashboard login username (required in production) |
+| `AQI_PASSWORD` | — | Dashboard login password (required in production) |
+| `AQI_AUTH_DISABLED` | — | Set to `1` only for local development without credentials |
 | `AQI_SESSION_DAYS` | `30` | How long an installed PWA stays signed in |
 | `AQI_SESSION_SECRET` | derived | Optional explicit cookie signing key; rotate to revoke every session |
 | `LOG_LEVEL` | `INFO` | Logging level |

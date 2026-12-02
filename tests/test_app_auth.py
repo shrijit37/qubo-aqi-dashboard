@@ -356,6 +356,28 @@ class ClientAddressTests(unittest.TestCase):
             self.assertEqual(dashboard.client_address(request), "172.18.0.1")
 
 
+class ForwardedProtoTests(unittest.TestCase):
+    class Request:
+        def __init__(self, remote, forwarded_proto, secure=False):
+            self.remote = remote
+            self.secure = secure
+            self.headers = {"X-Forwarded-Proto": forwarded_proto}
+
+    def test_ignores_forwarded_proto_from_untrusted_peer(self):
+        with patch.object(dashboard, "TRUSTED_PROXIES", (ipaddress.ip_network("172.18.0.0/16"),)):
+            self.assertFalse(dashboard.request_is_https(
+                self.Request("8.8.8.8", "https")
+            ))
+            self.assertTrue(dashboard.request_is_https(
+                self.Request("172.18.0.1", "https")
+            ))
+
+    def test_direct_tls_is_always_https(self):
+        self.assertTrue(dashboard.request_is_https(
+            self.Request("8.8.8.8", "http", secure=True)
+        ))
+
+
 class StreamRevocationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.env = patch.dict(os.environ, CREDENTIALS, clear=True)

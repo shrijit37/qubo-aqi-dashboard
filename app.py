@@ -92,6 +92,11 @@ def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
 
 
 TRUSTED_PROXIES = _trusted_proxy_networks()
+if not TRUSTED_PROXIES:
+    LOG.warning(
+        "AQI_TRUSTED_PROXIES is unset; forwarded address/proto headers are ignored. "
+        "Set it to your reverse proxy CIDR when it terminates TLS."
+    )
 _LOGIN_FAILURES: dict[str, list[float]] = {}
 
 SCHEMA = """
@@ -580,9 +585,22 @@ async def outdoor_loop(hub: Hub, session: web.ClientSession, stop: asyncio.Event
 # --------------------------------------------------------------------------- #
 
 
+def trusted_peer(request: web.Request) -> bool:
+    """True only when the immediate peer is a configured reverse proxy."""
+    try:
+        peer_ip = ipaddress.ip_address(request.remote or "")
+    except ValueError:
+        return False
+    return any(peer_ip in network for network in TRUSTED_PROXIES)
+
+
 def request_is_https(request: web.Request) -> bool:
     if request.secure:
         return True
+    # X-Forwarded-Proto is as spoofable as X-Forwarded-For: only honor it from
+    # the same explicitly configured proxy allowlist.
+    if not trusted_peer(request):
+        return False
     forwarded = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
     return forwarded == "https"
 
@@ -618,11 +636,7 @@ def client_address(request: web.Request) -> str:
     is keyed on the real TCP peer.
     """
     peer = request.remote or "unknown"
-    try:
-        peer_ip = ipaddress.ip_address(peer)
-    except ValueError:
-        return peer
-    if not any(peer_ip in network for network in TRUSTED_PROXIES):
+    if not trusted_peer(request):
         return peer
     # The proxy controls this header; take the right-most real client hop and
     # validate it so a malformed value cannot become an unbounded map key.

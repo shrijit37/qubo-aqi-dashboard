@@ -160,7 +160,7 @@ image, so production needs only one container.
 | `AQI_AUTH_DISABLED` | — | Set to `1` only for local development without credentials |
 | `AQI_SESSION_DAYS` | `30` | How long an installed PWA stays signed in |
 | `AQI_SESSION_SECRET` | generated | Cookie signing key; generated once and stored in the database when unset. Rotate it to revoke every session |
-| `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For` may be trusted for login throttling (e.g. `172.18.0.0/16`). Private peers are **not** trusted implicitly; set this when behind a reverse proxy |
+| `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For`/`X-Forwarded-Proto` may be trusted (e.g. `172.18.0.0/16`). Private peers are **not** trusted implicitly; set this when behind a reverse proxy, especially when it terminates TLS |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 Sign-out also closes any already-open `/api/stream` connection: the stream

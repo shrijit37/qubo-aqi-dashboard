@@ -655,7 +655,18 @@ def client_address(request: web.Request) -> str:
 
 
 def session_version(request: web.Request) -> int:
-    """Return the current revocation generation for signed sessions."""
+    """Return the authoritative revocation generation for signed sessions.
+
+    Read through the store on every check so a revocation persisted by another
+    request/process is honoured immediately, not just the in-memory copy.
+    """
+    hub = request.app.get("hub")
+    store = getattr(hub, "store", None) if hub is not None else None
+    if store is not None:
+        try:
+            return int(store.get_setting("session_version", 0) or 0)
+        except (TypeError, ValueError):
+            pass
     try:
         return int(request.app.get("session_version", 0))
     except (TypeError, ValueError):

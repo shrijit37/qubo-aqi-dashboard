@@ -68,14 +68,18 @@ export default function Layout({ children }) {
     }
   }, [menuOpen])
 
+  // Match the top bar to the actual freshness of the readings: MQTT being
+  // connected is not the same as having a recent sample on screen.
   const liveText = connection === 'offline'
     ? 'Offline'
     : connection === 'reconnecting'
       ? 'Reconnecting…'
-      : statusText(status)
+      : connection !== 'live'
+        ? (latest ? 'Cached · not live' : 'Connecting…')
+        : statusText(status)
   const dotClass = connection === 'offline'
     ? 'off'
-    : isLive(status)
+    : connection === 'live' && isLive(status)
       ? 'on'
       : status?.mqtt === 'reconnecting' || connection === 'reconnecting' ? '' : 'off'
 

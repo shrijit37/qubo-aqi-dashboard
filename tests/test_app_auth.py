@@ -432,7 +432,7 @@ class StreamRevocationTests(unittest.IsolatedAsyncioTestCase):
         self.hub = SimpleNamespace(
             subscribers=set(),
             snapshot=lambda: {"status": {"mqtt": "connected"}},
-            store=SimpleNamespace(set_setting=lambda *_: None),
+            store=MemoryStore(),
         )
         application = web.Application(middlewares=[dashboard.auth_middleware])
         application["hub"] = self.hub

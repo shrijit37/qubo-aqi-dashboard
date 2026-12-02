@@ -38,13 +38,26 @@ async def location(request):
     return web.json_response({"ok": True})
 
 
+class MemoryStore:
+    def __init__(self):
+        self.values = {}
+
+    def get_setting(self, key, default=None):
+        return self.values.get(key, default)
+
+    def set_setting(self, key, value):
+        self.values[key] = value
+
+
 class AuthApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.env = patch.dict(os.environ, CREDENTIALS, clear=True)
         self.env.start()
         dashboard._LOGIN_FAILURES.clear()
 
+        self.hub = SimpleNamespace(store=MemoryStore())
         application = web.Application(middlewares=[dashboard.auth_middleware])
+        application["hub"] = self.hub
         application.on_response_prepare.append(dashboard.add_security_headers)
         application.router.add_get("/", shell)
         application.router.add_get("/api/private", private)
@@ -126,6 +139,22 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         cleared = response.cookies.get(SESSION_COOKIE)
         self.assertTrue(cleared is None or cleared["max-age"] == "0" or cleared.value == "")
         self.assertEqual((await self.client.get("/api/private")).status, 401)
+
+    async def test_logout_fails_closed_when_revocation_cannot_be_saved(self):
+        await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
+        )
+        with patch.object(self.hub.store, "set_setting", side_effect=OSError("disk full")):
+            response = await self.client.post(
+                "/api/auth/logout", headers={"Origin": self.origin}
+            )
+        self.assertEqual(response.status, 503)
+        # The session must remain valid so the user can retry; a copied cookie
+        # must not silently become usable again after a restart.
+        self.assertEqual((await self.client.get("/api/private")).status, 200)
+        self.assertEqual(self.hub.store.values, {})
 
     async def test_logout_requires_a_session(self):
         response = await self.client.post(

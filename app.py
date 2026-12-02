@@ -847,15 +847,28 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
             headers={"Cache-Control": "no-store"},
         )
     # Advance the revocation generation so the signed token is useless even if
-    # it was copied before the browser dropped the cookie.
-    version = session_version(request) + 1
-    request.app["session_version"] = version
+    # it was copied before the browser dropped the cookie. Persist *first*:
+    # reporting success with only an in-memory generation would make the copied
+    # cookie valid again after a restart.
     hub = request.app.get("hub")
-    if hub is not None:
-        try:
-            hub.store.set_setting("session_version", version)
-        except Exception:  # noqa: BLE001 - revocation must still clear the cookie
-            LOG.warning("Could not persist session revocation", exc_info=True)
+    store = getattr(hub, "store", None) if hub is not None else None
+    if store is None:
+        return web.json_response(
+            {"error": "storage_unavailable", "message": "Sign-out could not be saved; try again."},
+            status=503,
+            headers={"Cache-Control": "no-store"},
+        )
+    version = session_version(request) + 1
+    try:
+        store.set_setting("session_version", version)
+    except Exception:  # noqa: BLE001 - never claim success on a failed revocation
+        LOG.warning("Could not persist session revocation", exc_info=True)
+        return web.json_response(
+            {"error": "storage_unavailable", "message": "Sign-out could not be saved; try again."},
+            status=503,
+            headers={"Cache-Control": "no-store"},
+        )
+    request.app["session_version"] = version
     response = web.json_response({"ok": True, "authenticated": False})
     response.del_cookie(SESSION_COOKIE, path="/")
     return response

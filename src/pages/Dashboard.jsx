@@ -1,0 +1,222 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { getHistory, getLatest } from '../lib/api'
+import { category, dateTimeLabel, timeLabel } from '../lib/format'
+import { useLive } from '../hooks/useLive'
+import LineChart from '../components/LineChart'
+import { Link } from 'react-router-dom'
+
+const HOURS = [1, 6, 24]
+
+function Stat({ icon, label, value, unit }) {
+  return (
+    <div className="card stat">
+      <div className="stat-head">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          {icon}
+        </svg>
+        {label}
+      </div>
+      <div className="stat-value">
+        {value ?? '—'}{value != null && <small>{unit}</small>}
+      </div>
+    </div>
+  )
+}
+
+export default function Dashboard() {
+  const { status, latest: liveLatest, summary: liveSummary, subscribe } = useLive()
+  const [history, setHistory] = useState([])
+  const [windowHours, setWindowHours] = useState(6)
+  const [localLatest, setLocalLatest] = useState(null)
+  const [localSummary, setLocalSummary] = useState(null)
+  const [, forceTick] = useState(0)
+
+  const load = useCallback(async () => {
+    try {
+      const [latest, hist] = await Promise.all([getLatest(), getHistory(windowHours)])
+      if (latest.latest) setLocalLatest(latest.latest)
+      if (latest.summary_24h) setLocalSummary(latest.summary_24h)
+      setHistory(hist.readings || [])
+    } catch (error) {
+      console.warn('poll failed', error)
+    }
+  }, [windowHours])
+
+  useEffect(() => { load() }, [load])
+  useEffect(() => {
+    const timer = setInterval(load, 60_000)
+    return () => clearInterval(timer)
+  }, [load])
+
+  useEffect(() => subscribe((msg) => {
+    if (msg.type === 'reading' && msg.data) {
+      setHistory((prev) => {
+        const index = prev.findIndex((r) => r.minute === msg.data.minute)
+        if (index >= 0) {
+          const next = [...prev]
+          next[index] = msg.data
+          return next
+        }
+        return [...prev, msg.data]
+      })
+    } else if (msg.type === 'snapshot') {
+      load()
+    }
+  }), [subscribe, load])
+
+  // Keep the chart window aligned with the clock as time passes.
+  useEffect(() => {
+    const timer = setInterval(() => forceTick((n) => n + 1), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const latest = liveLatest || localLatest
+  const sum = liveSummary || localSummary
+  const cat = category(latest?.pm25 ?? null)
+  const pm = latest?.pm25
+  const pct = pm == null ? 0 : Math.min(100, (pm / 250) * 100)
+  const circumference = 2 * Math.PI * 86
+
+  const chart = useMemo(() => {
+    const cutoff = Date.now() - windowHours * 3600 * 1000
+    const rows = history.filter((r) => r.minute * 1000 >= cutoff)
+    const t0 = rows.length ? rows[0].minute * 1000 : cutoff
+    const t1 = rows.length ? rows[rows.length - 1].minute * 1000 : Date.now()
+    const yMax = Math.ceil(Math.max(100, ...rows.map((r) => r.pm25)) / 50) * 50
+    return {
+      t0, t1, yMax,
+      series: [{
+        name: 'PM2.5',
+        color: cat.color,
+        fill: true,
+        data: rows.map((r) => ({ t: r.minute * 1000, v: r.pm25 })),
+      }],
+    }
+  }, [history, windowHours, cat.color])
+
+  const chips = []
+  if (latest) {
+    if (latest.is_on != null) chips.push(['Power', latest.is_on ? 'On' : 'Off', latest.is_on])
+    if (latest.fan_speed != null) chips.push(['Fan speed', latest.fan_speed])
+    if (latest.mode) chips.push(['Mode', latest.mode])
+    if (latest.child_lock != null) chips.push(['Child lock', latest.child_lock ? 'On' : 'Off'])
+    if (latest.filter_life != null) chips.push(['Filter life', `${latest.filter_life}%`])
+  }
+
+  return (
+    <div style={{ '--series': cat.color }}>
+      <section className="card hero">
+        <div className="hero-copy">
+          <span className="eyebrow">Live indoor air quality</span>
+          <div><span className="badge" style={{ color: cat.color, background: cat.bg }}>{cat.label}</span></div>
+          <p className="note">{cat.note}</p>
+          <div className="scale-head">
+            <span>Current level</span>
+            <span>{latest ? timeLabel(new Date(latest.recorded_at).getTime()) : '—'}</span>
+          </div>
+          <div className="scale-track"><div className="marker" style={{ left: `${pct}%` }} /></div>
+          <div className="scale-labels">
+            <span>0</span><span>50</span><span>100</span><span>150</span><span>200+</span>
+          </div>
+        </div>
+        <div className="gauge">
+          <svg viewBox="0 0 208 208">
+            <circle className="track" cx="104" cy="104" r="86" />
+            <circle
+              className="arc"
+              cx="104" cy="104" r="86"
+              strokeDasharray={`${((pct / 100) * circumference).toFixed(1)} ${circumference.toFixed(1)}`}
+            />
+          </svg>
+          <div className="gauge-center">
+            <span className="gauge-value">{pm == null ? '—' : Math.round(pm)}</span>
+            <span className="gauge-unit">µg/m³</span>
+            <span className="gauge-tag">PM2.5</span>
+          </div>
+        </div>
+      </section>
+
+      <section className="stats">
+        <Stat
+          label="Average · 24h"
+          value={sum?.avg_pm25 != null ? Math.round(sum.avg_pm25) : null}
+          unit="µg/m³"
+          icon={<path d="M4 18V9m6 9V5m6 13v-7m4 7H2" />}
+        />
+        <Stat
+          label="Lowest · 24h"
+          value={sum?.min_pm25 ?? null}
+          unit="µg/m³"
+          icon={<path d="M12 4v16m0 0-5-5m5 5 5-5" />}
+        />
+        <Stat
+          label="Highest · 24h"
+          value={sum?.max_pm25 ?? null}
+          unit="µg/m³"
+          icon={<path d="M12 20V4m0 0-5 5m5-5 5 5" />}
+        />
+        <Stat
+          label="Readings · 24h"
+          value={sum?.total ?? null}
+          icon={<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>}
+        />
+      </section>
+
+      <section className="card chart-card">
+        <div className="chart-head">
+          <div>
+            <h2 className="chart-title">PM2.5 history</h2>
+            <div className="chart-sub">Saved every minute · hover for details</div>
+          </div>
+          <div className="tabs">
+            {HOURS.map((h) => (
+              <button
+                key={h}
+                className={`tab ${windowHours === h ? 'active' : ''}`}
+                onClick={() => setWindowHours(h)}
+              >
+                {h}h
+              </button>
+            ))}
+          </div>
+        </div>
+        {chart.series[0].data.length ? (
+          <LineChart
+            key={windowHours}
+            series={chart.series}
+            domain={[chart.t0, chart.t1]}
+            yMax={chart.yMax}
+            gradientId="dashboardFade"
+            ariaLabel="PM2.5 history"
+            tooltip={(hover) => {
+              const p = hover.bySeries['PM2.5']
+              if (!p) return null
+              return <><b>{Math.round(p.v)} µg/m³</b><br />{dateTimeLabel(p.t)}</>
+            }}
+          />
+        ) : (
+          <div className="empty">No readings in this window yet — collecting…</div>
+        )}
+      </section>
+
+      <section className="card device">
+        <span className="device-label">Device status</span>
+        <div className="chips">
+          {chips.length
+            ? chips.map(([key, value, on]) => (
+              <span className="chip" key={key}>
+                {on !== undefined && <i style={on ? undefined : { background: '#f59e0b' }} />}
+                {key} <b>{value}</b>
+              </span>
+            ))
+            : <span className="chip">Waiting for device data…</span>}
+        </div>
+      </section>
+
+      <div className="dashboard-footer">
+        Last source: <b>{latest?.source || '—'}</b> · <Link to="/insights">Open full insights →</Link>
+      </div>
+      <div className="sr-only" aria-live="polite">{status?.mqtt || ''}</div>
+    </div>
+  )
+}

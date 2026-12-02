@@ -1,7 +1,8 @@
 # Qubo AQ Dashboard
 
 Live PM2.5 feed from a Qubo air purifier, persisted once per minute to SQLite and
-served as a small web dashboard over Server-Sent Events.
+served as a React PWA with a retro dithered background, live SSE updates, and
+indoor-vs-outdoor insights.
 
 ## How it works
 
@@ -12,17 +13,42 @@ served as a small web dashboard over Server-Sent Events.
   (`aqiStatus` events carry `{"PM25": "205"}`).
 - Stores the latest sample for each UTC minute in `/data/aqi.sqlite3`. A REST
   shadow refresh guarantees one row per minute even if MQTT is quiet.
-- Serves `/`, `/api/latest`, `/api/history`, `/api/stream` (SSE), and `/healthz`.
+- Fetches outdoor PM2.5 / US AQI from Open-Meteo (CAMS) for a GPS- or
+  search-selected location, stored as exact coordinates in SQLite.
+- A single aiohttp service serves the built React app, all `/api/*` routes,
+  `/insights` (client-side route), the SSE stream, and the PWA assets.
+- HTTP Basic auth (when `AQI_USERNAME` / `AQI_PASSWORD` are set) covers every
+  page, asset, and API route.
+
+## Frontend
+
+- **React 19 + Vite**, routed with `react-router-dom`.
+- **Dither** background from [`@react-bits/Dither-JS-CSS`](https://reactbits.dev/backgrounds/dither)
+  (installed from the react-bits shadcn registry), tuned to the dark AQ palette:
+  layered navy/teal palette, 3px Bayer cells, slow drift, pointer reveal and
+  click ripples. It respects `prefers-reduced-motion` and pauses when hidden.
+- **PWA**: web manifest, 192/512px + maskable icons, `apple-touch-icon`, and a
+  service worker that caches only the app shell. `/api/*` and `/healthz` are
+  never cached, so live readings always come from the server.
 
 ## Run locally
 
 ```bash
+# UI
+npm install
+npm run dev            # http://localhost:5173 (proxy /api to your backend if needed)
+npm run build          # produces dist/
+
+# API + built UI
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
 export QUBO_ACCESS_TOKEN=... QUBO_REFRESH_TOKEN=... QUBO_USER_UUID=...
-export DB_PATH=./aqi.sqlite3 PORT=3000
+export DB_PATH=./aqi.sqlite3 PORT=3000 STATIC_DIR=./dist
 python app.py
 ```
+
+The `Dockerfile` builds the UI with Node and copies `dist/` into the Python
+image, so production needs only one container.
 
 ## Configuration
 
@@ -33,8 +59,11 @@ python app.py
 | `QUBO_USER_UUID` | — | Qubo account UUID |
 | `QUBO_DEVICE_UUID` | auto-detect | Purifier device UUID |
 | `DB_PATH` | `/data/aqi.sqlite3` | SQLite database (mount a volume here) |
+| `STATIC_DIR` | `./dist` | Built frontend directory (`/app/dist` in Docker) |
 | `PORT` | `3000` | HTTP port |
 | `REFRESH_INTERVAL` | `30` | Seconds between `aqiRefresh` commands |
+| `AQI_USERNAME` | — | Basic-auth username (auth disabled if unset) |
+| `AQI_PASSWORD` | — | Basic-auth password |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 The dashboard is read-only; it never sends control commands to the purifier

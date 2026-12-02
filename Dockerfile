@@ -1,8 +1,21 @@
+# ---- Stage 1: build the React + PWA frontend ----
+FROM node:22-alpine AS ui
+
+WORKDIR /ui
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY index.html vite.config.js ./
+COPY public/ ./public/
+COPY src/ ./src/
+RUN npm run build
+
+# ---- Stage 2: Python service serving the built app ----
 FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    STATIC_DIR=/app/dist
 
 WORKDIR /app
 
@@ -14,7 +27,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py ./
-COPY static/ ./static/
+COPY --from=ui /ui/dist ./dist
 
 RUN mkdir -p /data
 

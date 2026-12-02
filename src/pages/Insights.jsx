@@ -1,0 +1,354 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { getHistoryFull, getInsights, getLatest, getOutdoor } from '../lib/api'
+import { dateTimeLabel, fmtNum, heatColor, localHour, timeLabel } from '../lib/format'
+import { useLive } from '../hooks/useLive'
+import LineChart from '../components/LineChart'
+import LocationModal from '../components/LocationModal'
+
+const HOURS = [6, 24, 168]
+
+function Mini({ label, children }) {
+  return <div className="card mini"><div className="k">{label}</div><div className="v">{children}</div></div>
+}
+
+export default function Insights() {
+  const { latest: liveLatest, location: livePlace, outdoorCurrent: liveOutdoor, outdoorPulse, subscribe } = useLive()
+  const [insights, setInsights] = useState({})
+  const [outdoor, setOutdoor] = useState(null)
+  const [indoorRows, setIndoorRows] = useState([])
+  const [outdoorRows, setOutdoorRows] = useState([])
+  const [windowHours, setWindowHours] = useState(24)
+  const [modalOpen, setModalOpen] = useState(false)
+  const [localLatest, setLocalLatest] = useState(null)
+  const [, forceTick] = useState(0)
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [ins, out, hist, latest] = await Promise.all([
+        getInsights(), getOutdoor(168), getHistoryFull(), getLatest(),
+      ])
+      setInsights(ins)
+      setOutdoor(out)
+      setIndoorRows(hist.readings || [])
+      setOutdoorRows(out.rows || [])
+      if (latest.latest) setLocalLatest(latest.latest)
+    } catch (error) {
+      console.warn('load failed', error)
+    }
+  }, [])
+
+  useEffect(() => { loadAll() }, [loadAll])
+  useEffect(() => {
+    const timer = setInterval(loadAll, 60_000)
+    return () => clearInterval(timer)
+  }, [loadAll])
+  useEffect(() => {
+    if (outdoorPulse > 0) loadAll()
+  }, [outdoorPulse, loadAll])
+
+  useEffect(() => subscribe((msg) => {
+    if (msg.type === 'reading' && msg.data) {
+      setIndoorRows((prev) => {
+        const index = prev.findIndex((r) => r.minute === msg.data.minute)
+        if (index >= 0) {
+          const next = [...prev]
+          next[index] = msg.data
+          return next
+        }
+        return [...prev, msg.data]
+      })
+      setInsights((prev) => ({ ...prev, latest: msg.data }))
+    }
+  }), [subscribe])
+
+  useEffect(() => {
+    const timer = setInterval(() => forceTick((n) => n + 1), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const latest = liveLatest || localLatest || insights.latest
+  const current = liveOutdoor || outdoor?.current
+  const place = livePlace || insights.location || outdoor?.location
+
+  const inPm = latest?.pm25 ?? null
+  const outPm = current?.pm25 ?? null
+  const diffPct = inPm != null && outPm != null && outPm > 0 ? Math.round(((inPm - outPm) / outPm) * 100) : null
+
+  const ind = insights.indoor_summary_24h || {}
+  const out = insights.outdoor_summary_24h || {}
+  const peak = insights.peak_24h
+  const best = (insights.hourly_pattern || [])
+    .filter((x) => x.avg_pm25 != null)
+    .reduce((a, b) => (!a || b.avg_pm25 < a.avg_pm25 ? b : a), null)
+  const days = insights.first_reading_at
+    ? Math.max(1, Math.ceil((Date.now() - new Date(insights.first_reading_at)) / 86_400_000))
+    : null
+
+  const chart = useMemo(() => {
+    const cutoff = Date.now() - windowHours * 3600 * 1000
+    let indoor = indoorRows.filter((r) => r.minute * 1000 >= cutoff)
+    const outdoorData = outdoorRows.filter((r) => r.hour * 1000 >= cutoff && r.pm25 != null)
+    if (windowHours > 24 && indoor.length > 2000) {
+      const buckets = new Map()
+      indoor.forEach((r) => {
+        const h = Math.floor(r.minute / 3600) * 3600
+        const entry = buckets.get(h) || { sum: 0, n: 0 }
+        entry.sum += r.pm25
+        entry.n += 1
+        buckets.set(h, entry)
+      })
+      indoor = [...buckets].map(([h, entry]) => ({ minute: h, pm25: entry.sum / entry.n }))
+    }
+    const times = [...indoor.map((r) => r.minute), ...outdoorData.map((r) => r.hour)]
+    const t0 = times.length ? Math.min(...times) * 1000 : cutoff
+    const t1 = times.length ? Math.max(...times) * 1000 : Date.now()
+    const yMax = Math.ceil(Math.max(50, ...indoor.map((r) => r.pm25), ...outdoorData.map((r) => r.pm25)) / 50) * 50
+    return {
+      t0, t1, yMax,
+      series: [
+        { name: 'Indoor', color: '#38bdf8', fill: true, data: indoor.map((r) => ({ t: r.minute * 1000, v: r.pm25 })) },
+        { name: 'Outdoor', color: '#a855f7', dashed: true, width: 2.2, opacity: 0.9, data: outdoorData.map((r) => ({ t: r.hour * 1000, v: r.pm25 })) },
+      ],
+    }
+  }, [indoorRows, outdoorRows, windowHours])
+
+  const heat = useMemo(() => {
+    const inBuckets = Array.from({ length: 24 }, () => ({ sum: 0, n: 0 }))
+    const outBuckets = Array.from({ length: 24 }, () => ({ sum: 0, n: 0 }))
+    indoorRows.forEach((r) => {
+      const h = localHour(r.minute)
+      inBuckets[h].sum += r.pm25
+      inBuckets[h].n += 1
+    })
+    outdoorRows.forEach((r) => {
+      if (r.pm25 == null) return
+      const h = localHour(r.hour)
+      outBuckets[h].sum += r.pm25
+      outBuckets[h].n += 1
+    })
+    const build = (buckets) => buckets.map((b, h) => {
+      const avg = b.n ? b.sum / b.n : null
+      return (
+        <div
+          className="heat"
+          key={h}
+          style={{ background: heatColor(avg) }}
+          title={`${String(h).padStart(2, '0')}:00 — avg ${avg == null ? 'no data' : `${fmtNum(avg)} µg/m³ (${b.n} samples)`}`}
+        >
+          {avg == null ? '' : Math.round(avg)}
+        </div>
+      )
+    })
+    return { indoor: build(inBuckets), outdoor: build(outBuckets) }
+  }, [indoorRows, outdoorRows])
+
+  const tableRows = useMemo(() => {
+    const byHour = new Map(outdoorRows.filter((r) => r.pm25 != null).map((r) => [r.hour, r.pm25]))
+    return indoorRows.slice(-100).reverse().map((r) => {
+      const o = byHour.get(Math.floor(r.minute / 3600) * 3600)
+      return { ...r, outdoor: o, diff: o != null ? r.pm25 - o : null }
+    })
+  }, [indoorRows, outdoorRows])
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h2>Insights</h2>
+          <div className="sub">Everything your purifier has recorded, compared with the air outside.</div>
+        </div>
+        <div className="head-actions">
+          <a className="btn" href="/api/export.csv">Export CSV</a>
+          <button className="btn primary" onClick={() => setModalOpen(true)}>Set location</button>
+        </div>
+      </div>
+
+      <div className="compare">
+        <div className="card">
+          <div className="glow" style={{ background: '#38bdf8' }} />
+          <div className="label">Indoor · now</div>
+          <div className="value">{inPm == null ? '—' : Math.round(inPm)}<small>µg/m³</small></div>
+          <div className="meta">{latest ? dateTimeLabel(new Date(latest.recorded_at).getTime()) : 'Waiting for reading'}</div>
+        </div>
+        <div className="card">
+          <div className="glow" style={{ background: '#a855f7' }} />
+          <div className="label">Outdoor · now</div>
+          <div className="value">{outPm == null ? '—' : fmtNum(outPm)}<small>µg/m³</small></div>
+          <div className="meta">
+            {current
+              ? `Updated ${timeLabel(new Date(current.fetched_at).getTime())}`
+              : place ? 'Fetching outdoor data…' : 'Set a location to compare'}
+          </div>
+        </div>
+        <div className="card diff-card">
+          <div className="glow" style={{ background: '#10b981' }} />
+          <div className="label">Difference</div>
+          <div className="value" style={{ color: diffPct == null ? undefined : diffPct > 20 ? '#f87171' : diffPct < -20 ? '#34d399' : '#fbbf24' }}>
+            {diffPct == null ? '—' : `${diffPct > 0 ? '+' : ''}${diffPct}%`}
+          </div>
+          <div className="meta">
+            {diffPct == null
+              ? 'Indoor vs outdoor PM2.5'
+              : `Indoor is ${Math.abs(inPm - outPm).toFixed(0)} µg/m³ ${diffPct >= 0 ? 'higher' : 'lower'} than outdoor`}
+          </div>
+        </div>
+      </div>
+
+      <div className="card location-strip">
+        <div className="loc-left">
+          <div className="loc-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M12 21s7-6.3 7-11a7 7 0 1 0-14 0c0 4.7 7 11 7 11Z" />
+              <circle cx="12" cy="10" r="2.5" />
+            </svg>
+          </div>
+          <div>
+            <div className="loc-name">{place ? place.name : 'No location set'}</div>
+            <div className="loc-meta">
+              {place
+                ? `${Number(place.latitude).toFixed(5)}, ${Number(place.longitude).toFixed(5)} · exact coordinates stored`
+                : 'Add your exact location to compare indoor and outdoor air quality.'}
+            </div>
+          </div>
+        </div>
+        <div className="loc-badges">
+          <span className="badge-inline">Outdoor US AQI <b>{current?.us_aqi != null ? Math.round(current.us_aqi) : '—'}</b></span>
+          <span className="badge-inline">Open-Meteo · CAMS</span>
+        </div>
+      </div>
+
+      <div className="card verdict">
+        {ind.avg_pm25 != null && out.avg_pm25 != null && out.avg_pm25 > 0 ? (
+          <>
+            Over the last 24 hours your purifier averaged <b>{ind.avg_pm25} µg/m³</b> indoors while outside averaged{' '}
+            <b>{out.avg_pm25} µg/m³</b> — indoor air was{' '}
+            <b>{Math.round((ind.avg_pm25 - out.avg_pm25) / out.avg_pm25 * 100) >= 0
+              ? `${Math.round((ind.avg_pm25 - out.avg_pm25) / out.avg_pm25 * 100)}% higher`
+              : `${Math.abs(Math.round((ind.avg_pm25 - out.avg_pm25) / out.avg_pm25 * 100))} lower`}</b>.
+            You've logged <b>{ind.total || 0}</b> one-minute readings so far.
+          </>
+        ) : ind.avg_pm25 != null ? (
+          <>
+            Over the last 24 hours your purifier averaged <b>{ind.avg_pm25} µg/m³</b> indoors across{' '}
+            <b>{ind.total || 0}</b> one-minute readings. Set a location to add outdoor comparisons.
+          </>
+        ) : (
+          'Loading your air-quality story…'
+        )}
+      </div>
+
+      <div className="grid6">
+        <Mini label="Indoor avg · 24h">{ind.avg_pm25 == null ? '—' : <>{ind.avg_pm25}<small> µg/m³</small></>}</Mini>
+        <Mini label="Outdoor avg · 24h">{out.avg_pm25 == null ? '—' : <>{out.avg_pm25}<small> µg/m³</small></>}</Mini>
+        <Mini label="Indoor peak · 24h">
+          {peak ? <>{Math.round(peak.pm25)}<small> @ {timeLabel(peak.minute * 1000)}</small></> : '—'}
+        </Mini>
+        <Mini label="Cleanest hour">{best ? `${String(best.hour).padStart(2, '0')}:00` : '—'}</Mini>
+        <Mini label="Total readings">{insights.total_readings || 0}</Mini>
+        <Mini label="Days recorded">{days ?? '—'}</Mini>
+      </div>
+
+      <div className="card panel">
+        <div className="panel-head">
+          <div>
+            <h3 className="panel-title">Indoor vs outdoor</h3>
+            <div className="panel-sub">Hourly averages · hover for values</div>
+          </div>
+          <div className="panel-controls">
+            <div className="legend">
+              <span><i style={{ background: '#38bdf8' }} />Indoor</span>
+              <span><i style={{ background: '#a855f7' }} />Outdoor</span>
+            </div>
+            <div className="tabs">
+              {HOURS.map((h) => (
+                <button
+                  key={h}
+                  className={`tab ${windowHours === h ? 'active' : ''}`}
+                  onClick={() => setWindowHours(h)}
+                >
+                  {h === 168 ? '7d' : `${h}h`}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        {chart.series.some((s) => s.data.length > 0) ? (
+          <LineChart
+            key={windowHours}
+            series={chart.series}
+            domain={[chart.t0, chart.t1]}
+            yMax={chart.yMax}
+            height={290}
+            gradientId="compareFade"
+            ariaLabel="Indoor and outdoor PM2.5 comparison"
+            tooltip={(hover) => (
+              <>
+                <b>{dateTimeLabel(hover.bySeries.Indoor?.t || hover.bySeries.Outdoor?.t || Date.now())}</b><br />
+                <span style={{ color: '#38bdf8' }}>Indoor {hover.bySeries.Indoor ? Math.round(hover.bySeries.Indoor.v) : '—'}</span>
+                {' · '}
+                <span style={{ color: '#c084fc' }}>Outdoor {hover.bySeries.Outdoor ? fmtNum(hover.bySeries.Outdoor.v) : '—'}</span> µg/m³
+              </>
+            )}
+          />
+        ) : (
+          <div className="empty">No data in this window yet.</div>
+        )}
+      </div>
+
+      <div className="card panel">
+        <div className="panel-head">
+          <div>
+            <h3 className="panel-title">Hourly pattern</h3>
+            <div className="panel-sub">Average PM2.5 by hour of day, across all recorded data</div>
+          </div>
+        </div>
+        <div className="heat-row"><div className="heat-label">Indoor</div><div className="heat-cells">{heat.indoor}</div></div>
+        <div className="heat-row"><div className="heat-label">Outdoor</div><div className="heat-cells">{heat.outdoor}</div></div>
+        <div className="heat-row"><div /><div className="heat-hours">{Array.from({ length: 24 }, (_, h) => <span key={h}>{String(h).padStart(2, '0')}</span>)}</div></div>
+      </div>
+
+      <div className="card panel">
+        <div className="panel-head">
+          <div>
+            <h3 className="panel-title">All readings</h3>
+            <div className="panel-sub">Most recent 100 minutes · indoor reading with the matching outdoor hour</div>
+          </div>
+          <span className="badge-inline">{tableRows.length} rows</span>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Time</th><th>Indoor PM2.5</th><th>Outdoor PM2.5</th><th>Difference</th><th>Fan</th><th>Mode</th><th>Source</th></tr>
+            </thead>
+            <tbody>
+              {tableRows.map((r) => (
+                <tr key={r.minute}>
+                  <td>{dateTimeLabel(r.minute * 1000)}</td>
+                  <td className="num">{Math.round(r.pm25)}</td>
+                  <td>{r.outdoor == null ? '—' : fmtNum(r.outdoor)}</td>
+                  <td className={r.diff == null ? '' : r.diff > 0 ? 'up' : 'down'}>
+                    {r.diff == null ? '—' : `${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}`}
+                  </td>
+                  <td>{r.fan_speed ?? '—'}</td>
+                  <td>{r.mode ?? '—'}</td>
+                  <td>{r.source ?? '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="page-footer">
+        Data from your Qubo Q200 and Open-Meteo (CAMS). <a href="/">← Back to dashboard</a>
+      </div>
+
+      <LocationModal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        place={place}
+        onSaved={loadAll}
+      />
+    </>
+  )
+}

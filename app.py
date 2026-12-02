@@ -1,4 +1,4 @@
-"""Qubo air-purifier live feed, SQLite recorder, dark dashboard + insights.
+"""Qubo air-purifier live feed, SQLite recorder, React PWA dashboard + insights.
 
 Environment variables:
     QUBO_ACCESS_TOKEN    JWT access token from ~/.qubopy_session.json
@@ -41,7 +41,7 @@ logging.basicConfig(
 
 DEVICE_UUID = os.getenv("QUBO_DEVICE_UUID", "af6e6d02-403e-4548-8750-98db24069f9e")
 DB_PATH = Path(os.getenv("DB_PATH", "/data/aqi.sqlite3"))
-STATIC_DIR = Path(__file__).parent / "static"
+STATIC_DIR = Path(os.getenv("STATIC_DIR", str(Path(__file__).parent / "dist")))
 PORT = int(os.getenv("PORT", "3000"))
 REFRESH_INTERVAL = max(10, int(os.getenv("REFRESH_INTERVAL", "30")))
 OPENMETEO_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
@@ -563,7 +563,41 @@ async def handle_index(request: web.Request) -> web.Response:
 
 
 async def handle_insights(request: web.Request) -> web.Response:
-    return web.FileResponse(STATIC_DIR / "insights.html")
+    # /insights is a client-side route in the React app.
+    return web.FileResponse(STATIC_DIR / "index.html")
+
+
+async def handle_service_worker(request: web.Request) -> web.Response:
+    return web.FileResponse(
+        STATIC_DIR / "sw.js",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Service-Worker-Allowed": "/",
+        },
+    )
+
+
+async def handle_manifest(request: web.Request) -> web.Response:
+    return web.FileResponse(
+        STATIC_DIR / "manifest.webmanifest",
+        headers={"Content-Type": "application/manifest+json"},
+    )
+
+
+async def handle_spa(request: web.Request) -> web.StreamResponse:
+    """Serve built assets, falling back to the SPA shell for client-side routes."""
+    tail = request.match_info["tail"].lstrip("/")
+    if tail == "healthz" or tail.startswith("api/"):
+        raise web.HTTPNotFound()
+    root = STATIC_DIR.resolve()
+    candidate = (root / tail).resolve() if tail else root / "index.html"
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        raise web.HTTPForbidden()
+    if candidate.is_file():
+        return web.FileResponse(candidate)
+    return web.FileResponse(root / "index.html")
 
 
 async def handle_latest(request: web.Request) -> web.Response:
@@ -733,6 +767,8 @@ def build_app() -> web.Application:
     app = web.Application(middlewares=[basic_auth])
     app.router.add_get("/", handle_index)
     app.router.add_get("/insights", handle_insights)
+    app.router.add_get("/sw.js", handle_service_worker)
+    app.router.add_get("/manifest.webmanifest", handle_manifest)
     app.router.add_get("/api/latest", handle_latest)
     app.router.add_get("/api/history", handle_history)
     app.router.add_get("/api/outdoor", handle_outdoor)
@@ -743,7 +779,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/export.csv", handle_export)
     app.router.add_get("/api/stream", handle_stream)
     app.router.add_get("/healthz", handle_health)
-    app.router.add_static("/static", STATIC_DIR, show_index=False)
+    app.router.add_get("/{tail:.*}", handle_spa)
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
     return app

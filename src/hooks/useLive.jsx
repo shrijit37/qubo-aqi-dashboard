@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { getAuthStatus, getLatest, notifySessionExpired } from '../lib/api'
+import { getAuthStatus, getLatest, notifySessionExpired, onUnauthorized } from '../lib/api'
 import { readCachedValue, writeCache } from '../lib/cache'
 
 const LiveContext = createContext(null)
@@ -92,6 +92,15 @@ export function LiveProvider({ children }) {
       try { listener(data) } catch { /* a listener must not break the stream */ }
     })
   }, [commit])
+
+  useEffect(() => {
+    const stop = onUnauthorized(() => {
+      // Sign-out clears the cache first; deactivate immediately so an SSE
+      // message arriving before AuthGate unmounts cannot re-persist readings.
+      active.current = false
+    })
+    return stop
+  }, [])
 
   useEffect(() => {
     active.current = true

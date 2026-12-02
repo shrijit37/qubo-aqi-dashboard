@@ -73,7 +73,8 @@ export function LiveProvider({ children }) {
     // Only a real reading event (or the initial /api/latest fetch) is a new
     // sample. A `state` poll re-sends the *same* row with a fresh status, so it
     // must not refresh the reading timestamp or change connection freshness.
-    const isReading = data.type === 'reading' || (!data.type && Boolean(data.latest))
+    const isReading = data.type === 'reading' || data.type === 'snapshot'
+      || (!data.type && Boolean(data.latest))
     if (isReading && data.data) {
       setLatest(data.data)
       patch.latest = data.data

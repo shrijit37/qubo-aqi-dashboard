@@ -503,7 +503,7 @@ class StreamRevocationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(logout.status, 200)
             for queue in list(self.hub.subscribers):
                 await queue.put({"type": "reading", "data": {"pm25": 12}})
-            self.assertIn(b"reading", await next_event())
+            # A message queued before revocation must not be delivered after it.
             self.assertIn(b"session_expired", await next_event())
         finally:
             response.release()

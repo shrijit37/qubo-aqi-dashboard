@@ -1074,6 +1074,11 @@ async def handle_export(request: web.Request) -> web.Response:
     )
 
 
+def stream_session_active(request: web.Request) -> bool:
+    """Long-lived streams must not outlive their session or its revocation."""
+    return not auth_enabled() or bool(current_session(request))
+
+
 async def handle_stream(request: web.Request) -> web.StreamResponse:
     hub: Hub = request.app["hub"]
     resp = web.StreamResponse(headers={
@@ -1089,13 +1094,18 @@ async def handle_stream(request: web.Request) -> web.StreamResponse:
             # auth_middleware authenticates only when the stream is opened.
             # Revalidate on every iteration (at least every 15 s) so sign-out
             # revocation and token expiry also close streams already open.
-            if auth_enabled() and not current_session(request):
+            if not stream_session_active(request):
                 await write_sse(resp, {"type": "session_expired"})
                 break
             try:
                 message = await asyncio.wait_for(queue.get(), timeout=15)
             except TimeoutError:
                 message = {"type": "ping", "ts": utc_iso()}
+            # The session may have been revoked while we waited on the queue;
+            # never deliver another private reading after that point.
+            if not stream_session_active(request):
+                await write_sse(resp, {"type": "session_expired"})
+                break
             await write_sse(resp, message)
     except (asyncio.CancelledError, ConnectionResetError, BrokenPipeError, OSError):
         pass

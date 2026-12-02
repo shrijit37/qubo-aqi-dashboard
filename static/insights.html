@@ -157,7 +157,7 @@
 
 <script>
 const el = id => document.getElementById(id);
-let indoorRows = [], outdoorRows = [], insights = {}, location = null, windowHours = 24, chartSeries = [];
+let indoorRows = [], outdoorRows = [], insights = {}, place = null, windowHours = 24, chartSeries = [];
 
 const fmtNum = v => v == null ? '—' : (typeof v === 'number' ? Number(v).toFixed(v < 10 ? 1 : 0) : v);
 const heatColor = v => {
@@ -181,7 +181,7 @@ function renderCompare() {
   el('inMeta').textContent = latest ? new Date(latest.recorded_at).toLocaleString() : 'Waiting for reading';
   el('outVal').innerHTML = (outPm == null ? '—' : fmtNum(outPm)) + '<small>µg/m³</small>';
   el('outAqi').textContent = cur && cur.us_aqi != null ? Math.round(cur.us_aqi) : '—';
-  el('outMeta').textContent = cur ? 'Updated ' + new Date(cur.fetched_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (location ? 'Fetching outdoor data…' : 'Set a location to compare');
+  el('outMeta').textContent = cur ? 'Updated ' + new Date(cur.fetched_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : (place ? 'Fetching outdoor data…' : 'Set a location to compare');
   if (inPm != null && outPm != null && outPm > 0) {
     const pct = Math.round((inPm - outPm) / outPm * 100);
     el('diffVal').textContent = (pct > 0 ? '+' : '') + pct + '%';
@@ -190,8 +190,8 @@ function renderCompare() {
   } else {
     el('diffVal').textContent = '—'; el('diffMeta').textContent = 'Indoor vs outdoor PM2.5';
   }
-  el('locName').textContent = location ? location.name : 'No location set';
-  el('locMeta').textContent = location ? `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)} · exact coordinates stored` : 'Add your exact location to compare indoor and outdoor air quality.';
+  el('locName').textContent = place ? place.name : 'No location set';
+  el('locMeta').textContent = place ? `${place.latitude.toFixed(5)}, ${place.longitude.toFixed(5)} · exact coordinates stored` : 'Add your exact location to compare indoor and outdoor air quality.';
 }
 
 function renderSummary() {
@@ -310,7 +310,7 @@ async function loadAll() {
       fetch('/api/latest').then(r => r.json()),
     ]);
     renderStatus(live);
-    insights = ins; window.__outdoor = out; location = ins.location;
+    insights = ins; window.__outdoor = out; place = ins.location;
     indoorRows = hist.readings || []; outdoorRows = out.rows || [];
     renderCompare(); renderSummary(); renderChart(); renderHeat(); renderTable();
   } catch (e) { console.warn('load failed', e); }
@@ -323,7 +323,7 @@ document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', async
 
 const modal = el('modalBg');
 el('openLoc').addEventListener('click', () => {
-  if (location) { el('lat').value = location.latitude; el('lon').value = location.longitude; el('label').value = location.name; }
+  if (place) { el('lat').value = place.latitude; el('lon').value = place.longitude; el('label').value = place.name; }
   modal.classList.add('open');
 });
 el('cancelLoc').addEventListener('click', () => modal.classList.remove('open'));

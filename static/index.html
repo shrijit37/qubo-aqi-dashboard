@@ -4,116 +4,62 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Air Quality · Q200</title>
+<link rel="stylesheet" href="/static/theme.css">
 <style>
-  :root {
-    --bg: #f5f7fb;
-    --card: #ffffff;
-    --line: #e7ecf3;
-    --text: #0f172a;
-    --muted: #7c8aa5;
-    --accent: #0ea5e9;
-    --series: #10b981;
-    --shadow: 0 12px 34px rgba(24, 45, 84, .06);
-  }
-  * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  body {
-    margin: 0; min-height: 100vh; color: var(--text);
-    background:
-      radial-gradient(900px 420px at 8% -8%, #e5f3ff 0%, transparent 60%),
-      radial-gradient(700px 380px at 100% 0%, #e9f7f1 0%, transparent 55%),
-      var(--bg);
-    font: 14px/1.55 "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    -webkit-font-smoothing: antialiased;
-  }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 32px 22px 54px; }
-
-  /* Header */
-  header { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 26px; }
-  .brand { display: flex; align-items: center; gap: 13px; }
-  .mark { width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; color: #fff; background: linear-gradient(140deg, #38bdf8, #0ea5e9 55%, #0284c7); box-shadow: 0 8px 18px #0ea5e933; }
-  .mark svg { width: 21px; height: 21px; }
-  h1 { margin: 0; font-size: 19px; font-weight: 680; letter-spacing: -.02em; }
-  .sub { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
-  .live { display: inline-flex; align-items: center; gap: 9px; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 8px 15px; font-size: 12.5px; font-weight: 600; color: #475569; box-shadow: var(--shadow); white-space: nowrap; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; }
-  .dot.on { background: #10b981; box-shadow: 0 0 0 4px #10b98122; animation: pulse 2.4s infinite; }
-  .dot.off { background: #ef4444; }
-  @keyframes pulse { 0%,100% { box-shadow: 0 0 0 4px #10b98122; } 50% { box-shadow: 0 0 0 7px #10b98108; } }
-
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow); }
-
-  /* Hero */
   .hero { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 28px; padding: 28px 32px; margin-bottom: 16px; }
-  .eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
-  .badge { display: inline-flex; align-items: center; gap: 7px; margin-top: 14px; padding: 7px 13px; border-radius: 999px; font-size: 13px; font-weight: 680; }
-  .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-  .note { color: var(--muted); margin: 12px 0 22px; max-width: 330px; font-size: 13px; }
+  .hero-copy .badge { margin-top: 14px; }
+  .note { color: var(--muted); margin: 12px 0 22px; max-width: 340px; font-size: 13px; }
   .scale-head { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 7px; }
-  .scale-track { position: relative; height: 8px; border-radius: 99px; background: linear-gradient(90deg, #10b981, #f59e0b 33%, #f97316 50%, #ef4444 67%, #a855f7 85%, #7f1d1d); }
-  .marker { position: absolute; top: -4px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: #fff; border: 4px solid var(--text); box-shadow: 0 2px 7px #0003; transition: left .6s cubic-bezier(.2,.8,.2,1); }
-  .scale-labels { display: flex; justify-content: space-between; font-size: 10.5px; color: #a3afc3; margin-top: 6px; }
-  .gauge { position: relative; width: 208px; height: 208px; flex: none; }
+  .scale-track { position: relative; height: 8px; border-radius: 99px; background: linear-gradient(90deg, #10b981, #f59e0b 33%, #f97316 50%, #ef4444 67%, #a855f7 85%, #b91c1c); }
+  .marker { position: absolute; top: -4px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: #fff; border: 4px solid #0b1324; box-shadow: 0 2px 8px #0008; transition: left .6s cubic-bezier(.2,.8,.2,1); }
+  .scale-labels { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--faint); margin-top: 6px; }
+
+  .gauge { position: relative; width: 212px; height: 212px; flex: none; }
   .gauge svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-  .gauge .track { fill: none; stroke: #eef2f7; stroke-width: 15; }
+  .gauge .track { fill: none; stroke: #1b2945; stroke-width: 15; }
   .gauge .arc { fill: none; stroke: var(--series); stroke-width: 15; stroke-linecap: round; transition: stroke-dasharray .7s ease, stroke .5s ease; }
   .gauge-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-  .gauge-value { font-size: 54px; font-weight: 760; letter-spacing: -.055em; line-height: 1; font-variant-numeric: tabular-nums; }
+  .gauge-value { font-size: 56px; font-weight: 760; letter-spacing: -.055em; line-height: 1; font-variant-numeric: tabular-nums; }
   .gauge-unit { color: var(--muted); font-size: 11px; font-weight: 600; margin-top: 4px; }
-  .gauge-tag { color: #a3afc3; font-size: 10px; font-weight: 700; letter-spacing: .14em; margin-top: 8px; }
+  .gauge-tag { color: var(--faint); font-size: 10px; font-weight: 700; letter-spacing: .14em; margin-top: 8px; }
 
-  /* Stats */
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
   .stat { padding: 18px 20px; }
   .stat-head { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 12px; font-weight: 600; }
-  .stat-head svg { width: 15px; height: 15px; opacity: .75; }
+  .stat-head svg { width: 15px; height: 15px; opacity: .8; }
   .stat-value { font-size: 26px; font-weight: 730; letter-spacing: -.03em; margin-top: 8px; font-variant-numeric: tabular-nums; }
-  .stat-value small { font-size: 12px; font-weight: 600; color: var(--muted); margin-left: 3px; }
+  .stat-value small { font-size: 11px; font-weight: 600; color: var(--muted); margin-left: 3px; }
 
-  /* Chart */
   .chart-card { padding: 24px 26px 18px; }
   .chart-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
   .chart-title { font-size: 14px; font-weight: 680; margin: 0; }
   .chart-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
-  .tabs { display: flex; gap: 4px; background: #f2f5fa; padding: 4px; border-radius: 10px; }
-  .tab { border: 0; background: transparent; color: var(--muted); border-radius: 7px; padding: 6px 13px; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; transition: .15s; }
-  .tab:hover { color: var(--text); }
-  .tab.active { background: #fff; color: var(--text); box-shadow: 0 2px 6px #1e3a5f14; }
   .plot { position: relative; margin-top: 14px; }
   #chart { width: 100%; display: block; }
-  .gridline { stroke: #eef2f7; stroke-width: 1; stroke-dasharray: 3 5; }
-  .axis { fill: #9aa7bd; font-size: 11px; font-weight: 500; }
-  .tooltip { position: absolute; transform: translate(-50%, -118%); pointer-events: none; background: #0f172a; color: #fff; padding: 7px 10px; border-radius: 9px; font-size: 11.5px; line-height: 1.4; white-space: nowrap; opacity: 0; transition: opacity .12s; box-shadow: 0 8px 22px #0f172a33; }
-  .tooltip b { font-size: 13px; }
-  .empty { text-align: center; color: var(--muted); padding: 52px 10px; font-size: 13px; }
-
-  /* Device row */
   .device { margin-top: 16px; padding: 16px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
   .device-label { font-size: 11px; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; color: var(--muted); }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
-  .chip { display: inline-flex; align-items: center; gap: 7px; background: #f6f8fc; border: 1px solid var(--line); border-radius: 9px; padding: 7px 11px; font-size: 12px; color: var(--muted); }
-  .chip b { color: var(--text); font-weight: 680; }
-  .chip i { width: 6px; height: 6px; border-radius: 50%; background: #10b981; }
-
-  footer { text-align: center; color: #9aa7bd; font-size: 11.5px; margin-top: 26px; }
   @media (max-width: 760px) {
     .hero { grid-template-columns: 1fr; justify-items: center; text-align: center; }
     .note { margin-left: auto; margin-right: auto; }
     .stats { grid-template-columns: repeat(2, 1fr); }
-    .gauge { width: 170px; height: 170px; }
+    .gauge { width: 175px; height: 175px; }
     .gauge-value { font-size: 44px; }
   }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header>
+  <div class="topbar">
     <div class="brand">
       <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 8h11a3 3 0 1 0-3-3"/><path d="M3 12h15a3 3 0 1 1-3 3"/><path d="M3 16h8"/></svg></div>
       <div><h1>Air Quality</h1><div class="sub">Qubo Smart Air Purifier Q200 · live monitor</div></div>
     </div>
-    <div class="live"><span class="dot" id="dot"></span><span id="liveText">Connecting…</span></div>
-  </header>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <nav class="nav"><a href="/" class="active">Dashboard</a><a href="/insights">Insights</a></nav>
+      <div class="live"><span class="dot" id="dot"></span><span id="liveText">Connecting…</span></div>
+    </div>
+  </div>
 
   <section class="card hero">
     <div class="hero-copy">
@@ -130,9 +76,7 @@
         <circle class="arc" id="gaugeArc" cx="104" cy="104" r="86" stroke-dasharray="0 540"/>
       </svg>
       <div class="gauge-center">
-        <span class="gauge-value" id="pm">—</span>
-        <span class="gauge-unit">µg/m³</span>
-        <span class="gauge-tag">PM2.5</span>
+        <span class="gauge-value" id="pm">—</span><span class="gauge-unit">µg/m³</span><span class="gauge-tag">PM2.5</span>
       </div>
     </div>
   </section>
@@ -148,30 +92,19 @@
     <div class="chart-head">
       <div><h2 class="chart-title">PM2.5 history</h2><div class="chart-sub">Saved every minute · hover for details</div></div>
       <div class="tabs">
-        <button class="tab" data-hours="1">1h</button>
-        <button class="tab active" data-hours="6">6h</button>
-        <button class="tab" data-hours="24">24h</button>
+        <button class="tab" data-hours="1">1h</button><button class="tab active" data-hours="6">6h</button><button class="tab" data-hours="24">24h</button>
       </div>
     </div>
-    <div class="plot">
-      <div id="chart"></div>
-      <div class="tooltip" id="tooltip"></div>
-    </div>
+    <div class="plot"><div id="chart"></div><div class="tooltip" id="tooltip"></div></div>
   </section>
 
-  <section class="card device">
-    <span class="device-label">Device status</span>
-    <div class="chips" id="chips"></div>
-  </section>
-
-  <footer>Live over MQTT · stored in SQLite · <span id="source">—</span></footer>
+  <section class="card device"><span class="device-label">Device status</span><div class="chips" id="chips"></div></section>
+  <footer>Live over MQTT · stored in SQLite · <span id="source">—</span> · <a href="/insights" style="color:var(--accent)">Open full insights →</a></footer>
 </div>
 
 <script>
 const el = (id) => document.getElementById(id);
-let history = [];
-let windowHours = 6;
-let chartPoints = [];
+let history = [], windowHours = 6, chartPoints = [];
 let lastView = { latest: null, summary: null };
 
 const NOTES = {
@@ -182,57 +115,45 @@ const NOTES = {
   very: 'Very unhealthy air. Limit time outdoors.',
   hazardous: 'Hazardous air. Stay indoors with filtration on.',
 };
-
 function category(v) {
-  if (v == null) return { key: 'none', label: 'Waiting for data', color: '#94a3b8', bg: '#f1f5f9', note: 'Waiting for the first reading from your purifier.' };
-  if (v <= 50)  return { key: 'good', label: 'Good', color: '#10b981', bg: '#e8f8f1', note: NOTES.good };
-  if (v <= 100) return { key: 'moderate', label: 'Moderate', color: '#f59e0b', bg: '#fff6e5', note: NOTES.moderate };
-  if (v <= 150) return { key: 'sensitive', label: 'Unhealthy for sensitive groups', color: '#f97316', bg: '#fff0e8', note: NOTES.sensitive };
-  if (v <= 200) return { key: 'unhealthy', label: 'Unhealthy', color: '#ef4444', bg: '#fdecec', note: NOTES.unhealthy };
-  if (v <= 300) return { key: 'very', label: 'Very unhealthy', color: '#a855f7', bg: '#f6ebfd', note: NOTES.very };
-  return { key: 'hazardous', label: 'Hazardous', color: '#991b1b', bg: '#fdeaea', note: NOTES.hazardous };
+  if (v == null) return { label: 'Waiting for data', color: '#94a3b8', bg: '#1a2742', note: 'Waiting for the first reading from your purifier.' };
+  if (v <= 50)  return { label: 'Good', color: '#10b981', bg: '#10b98122', note: NOTES.good };
+  if (v <= 100) return { label: 'Moderate', color: '#f59e0b', bg: '#f59e0b22', note: NOTES.moderate };
+  if (v <= 150) return { label: 'Unhealthy for sensitive groups', color: '#f97316', bg: '#f9731622', note: NOTES.sensitive };
+  if (v <= 200) return { label: 'Unhealthy', color: '#ef4444', bg: '#ef444422', note: NOTES.unhealthy };
+  if (v <= 300) return { label: 'Very unhealthy', color: '#a855f7', bg: '#a855f722', note: NOTES.very };
+  return { label: 'Hazardous', color: '#f87171', bg: '#ef444433', note: NOTES.hazardous };
 }
-
 function statusText(s) {
   if (s.mqtt === 'connected' && s.subscribed) return 'Live';
   if (s.mqtt === 'connected') return 'Connected';
   if (s.mqtt === 'reconnecting') return 'Reconnecting…';
   return 'Connecting…';
 }
-
 function renderSnapshot(data) {
-  // Live messages wrap state in `status`; snapshots carry it at top level.
   const s = (data.status && typeof data.status === 'object') ? data.status : data;
   const latest = data.latest || s.latest || lastView.latest;
   const sum = data.summary_24h || s.summary_24h || lastView.summary;
   lastView = { latest, summary: sum };
-
   const live = s.mqtt === 'connected' && s.subscribed;
   el('dot').className = 'dot ' + (live ? 'on' : (s.mqtt === 'reconnecting' ? '' : 'off'));
   el('liveText').textContent = statusText(s);
-
-  const pm = latest ? latest.pm25 : null;
-  const cat = category(pm);
+  const pm = latest ? latest.pm25 : null, cat = category(pm);
   el('pm').textContent = pm == null ? '—' : Math.round(pm);
   el('badge').textContent = cat.label;
-  el('badge').style.color = cat.color;
-  el('badge').style.background = cat.bg;
+  el('badge').style.color = cat.color; el('badge').style.background = cat.bg;
   el('note').textContent = cat.note;
   document.documentElement.style.setProperty('--series', cat.color);
   const pct = pm == null ? 0 : Math.min(100, pm / 250 * 100);
   el('marker').style.left = pct + '%';
   const circ = 2 * Math.PI * 86;
   el('gaugeArc').setAttribute('stroke-dasharray', `${(pct / 100 * circ).toFixed(1)} ${circ.toFixed(1)}`);
-  el('updated').textContent = latest
-    ? new Date(latest.recorded_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : '—';
-
+  el('updated').textContent = latest ? new Date(latest.recorded_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
   const avg = sum && sum.avg_pm25 != null ? sum.avg_pm25 : null;
   el('avg').innerHTML = avg == null ? '—' : `${avg}<small>µg/m³</small>`;
   el('min').innerHTML = (sum && sum.min_pm25 != null) ? `${sum.min_pm25}<small>µg/m³</small>` : '—';
   el('max').innerHTML = (sum && sum.max_pm25 != null) ? `${sum.max_pm25}<small>µg/m³</small>` : '—';
   el('count').textContent = sum && sum.total != null ? sum.total : '—';
-
   const chips = [];
   if (latest) {
     if (latest.is_on != null) chips.push(['<i></i>Power', latest.is_on ? 'On' : 'Off']);
@@ -244,132 +165,75 @@ function renderSnapshot(data) {
   el('chips').innerHTML = chips.map(([k, v]) => `<span class="chip">${k} <b>${v}</b></span>`).join('');
   el('source').textContent = latest && latest.source ? 'last source: ' + latest.source : '—';
 }
-
 function smoothPath(points) {
   if (!points.length) return '';
   if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
   let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
   for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[i - 1] || points[i], p1 = points[i];
-    const p2 = points[i + 1], p3 = points[i + 2] || p2;
-    const t = 0.18;
-    const c1x = p1.x + (p2.x - p0.x) * t, c1y = p1.y + (p2.y - p0.y) * t;
-    const c2x = p2.x - (p3.x - p1.x) * t, c2y = p2.y - (p3.y - p1.y) * t;
-    d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    const p0 = points[i - 1] || points[i], p1 = points[i], p2 = points[i + 1], p3 = points[i + 2] || p2, t = .18;
+    d += ` C ${(p1.x + (p2.x - p0.x) * t).toFixed(1)} ${(p1.y + (p2.y - p0.y) * t).toFixed(1)}, ${(p2.x - (p3.x - p1.x) * t).toFixed(1)} ${(p2.y - (p3.y - p1.y) * t).toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
   }
   return d;
 }
-
 function renderChart() {
   const rows = history.filter(r => r.minute * 1000 >= Date.now() - windowHours * 3600 * 1000);
-  const host = el('chart');
-  chartPoints = [];
-  if (!rows.length) {
-    host.innerHTML = '<div class="empty">No readings in this window yet — collecting…</div>';
-    return;
-  }
-  const W = 1000, H = 270, L = 42, R = 14, T = 14, B = 28;
-  const iw = W - L - R, ih = H - T - B;
-  const first = rows[0].minute * 1000, last = rows[rows.length - 1].minute * 1000;
-  const span = Math.max(1, last - first);
-  const maxV = Math.max(100, ...rows.map(r => r.pm25));
-  const yMax = Math.ceil(maxV / 50) * 50;
-  const x = m => L + ((m * 1000 - first) / span) * iw;
-  const y = v => T + ih - (v / yMax) * ih;
+  const host = el('chart'); chartPoints = [];
+  if (!rows.length) { host.innerHTML = '<div class="empty">No readings in this window yet — collecting…</div>'; return; }
+  const W = 1000, H = 270, L = 42, R = 14, T = 14, B = 28, iw = W - L - R, ih = H - T - B;
+  const first = rows[0].minute * 1000, last = rows[rows.length - 1].minute * 1000, span = Math.max(1, last - first);
+  const yMax = Math.ceil(Math.max(100, ...rows.map(r => r.pm25)) / 50) * 50;
+  const x = m => L + ((m * 1000 - first) / span) * iw, y = v => T + ih - (v / yMax) * ih;
   chartPoints = rows.map(r => ({ x: x(r.minute), y: y(r.pm25), row: r }));
-  const line = smoothPath(chartPoints);
-  const a = chartPoints[0], b = chartPoints[chartPoints.length - 1];
+  const line = smoothPath(chartPoints), a = chartPoints[0], b = chartPoints[chartPoints.length - 1];
   const area = `${line} L ${b.x.toFixed(1)} ${T + ih} L ${a.x.toFixed(1)} ${T + ih} Z`;
   let grid = '';
   for (let v = 0; v <= yMax; v += 50) {
     const gy = y(v);
-    grid += `<line class="gridline" x1="${L}" y1="${gy.toFixed(1)}" x2="${W - R}" y2="${gy.toFixed(1)}"/>`;
-    grid += `<text class="axis" x="${L - 9}" y="${gy + 4}" text-anchor="end">${v}</text>`;
+    grid += `<line class="gridline" x1="${L}" y1="${gy.toFixed(1)}" x2="${W - R}" y2="${gy.toFixed(1)}"/><text class="axis" x="${L - 9}" y="${gy + 4}" text-anchor="end">${v}</text>`;
   }
   const fmt = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  grid += `<text class="axis" x="${L}" y="${H - 5}">${fmt(first)}</text>`;
-  grid += `<text class="axis" x="${(L + W - R) / 2}" y="${H - 5}" text-anchor="middle">${fmt((first + last) / 2)}</text>`;
-  grid += `<text class="axis" x="${W - R}" y="${H - 5}" text-anchor="end">${fmt(last)}</text>`;
-  const dots = chartPoints.map(p => {
-    const c = category(p.row.pm25);
-    return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="#fff" stroke="${c.color}" stroke-width="2"><title>${new Date(p.row.minute * 1000).toLocaleString()} — ${Math.round(p.row.pm25)} µg/m³</title></circle>`;
-  }).join('');
+  grid += `<text class="axis" x="${L}" y="${H - 5}">${fmt(first)}</text><text class="axis" x="${(L + W - R) / 2}" y="${H - 5}" text-anchor="middle">${fmt((first + last) / 2)}</text><text class="axis" x="${W - R}" y="${H - 5}" text-anchor="end">${fmt(last)}</text>`;
+  const dots = chartPoints.map(p => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="#101a30" stroke="${category(p.row.pm25).color}" stroke-width="2"><title>${new Date(p.row.minute * 1000).toLocaleString()} — ${Math.round(p.row.pm25)} µg/m³</title></circle>`).join('');
   host.innerHTML = `<svg id="plot" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="PM2.5 history">
-    <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" style="stop-color: var(--series); stop-opacity: .28"/>
-      <stop offset="100%" style="stop-color: var(--series); stop-opacity: .01"/>
-    </linearGradient></defs>
-    ${grid}
-    <path d="${area}" fill="url(#fade)"/>
-    <path d="${line}" fill="none" style="stroke: var(--series)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
-    ${dots}
+    <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" style="stop-color: var(--series); stop-opacity: .3"/><stop offset="100%" style="stop-color: var(--series); stop-opacity: .01"/></linearGradient></defs>
+    ${grid}<path d="${area}" fill="url(#fade)"/><path d="${line}" fill="none" style="stroke: var(--series)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>${dots}
     <line id="cross" x1="0" y1="${T}" x2="0" y2="${T + ih}" style="stroke: var(--series)" stroke-width="1" stroke-dasharray="4 4" opacity="0"/>
   </svg>`;
-
   const svg = el('plot');
   svg.addEventListener('mousemove', ev => {
-    const rect = svg.getBoundingClientRect();
-    const px = (ev.clientX - rect.left) / rect.width * W;
+    const rect = svg.getBoundingClientRect(), px = (ev.clientX - rect.left) / rect.width * W;
     let best = null, dist = Infinity;
     chartPoints.forEach(p => { const d = Math.abs(p.x - px); if (d < dist) { dist = d; best = p; } });
     if (!best) return;
-    const cross = el('cross');
-    cross.setAttribute('x1', best.x); cross.setAttribute('x2', best.x); cross.setAttribute('opacity', '.55');
+    const cross = el('cross'); cross.setAttribute('x1', best.x); cross.setAttribute('x2', best.x); cross.setAttribute('opacity', '.55');
     const tip = el('tooltip');
-    tip.innerHTML = `<b>${Math.round(best.row.pm25)} µg/m³</b><br>${new Date(best.row.minute * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
-    tip.style.left = (best.x / W * 100) + '%';
-    tip.style.top = (best.y / H * 100) + '%';
-    tip.style.opacity = 1;
+    tip.innerHTML = `<b>${Math.round(best.row.pm25)} µg/m³</b><br>${new Date(best.row.minute * 1000).toLocaleString()}`;
+    tip.style.left = (best.x / W * 100) + '%'; tip.style.top = (best.y / H * 100) + '%'; tip.style.opacity = 1;
   });
-  svg.addEventListener('mouseleave', () => {
-    el('tooltip').style.opacity = 0;
-    const cross = el('cross'); if (cross) cross.setAttribute('opacity', '0');
-  });
+  svg.addEventListener('mouseleave', () => { el('tooltip').style.opacity = 0; const c = el('cross'); if (c) c.setAttribute('opacity', '0'); });
 }
-
 async function load() {
   try {
-    const [latestRes, histRes] = await Promise.all([
-      fetch('/api/latest').then(r => r.json()),
-      fetch('/api/history?hours=' + windowHours).then(r => r.json())
-    ]);
-    renderSnapshot(latestRes);
-    history = histRes.readings || [];
-    renderChart();
+    const [a, b] = await Promise.all([fetch('/api/latest').then(r => r.json()), fetch('/api/history?hours=' + windowHours).then(r => r.json())]);
+    renderSnapshot(a); history = b.readings || []; renderChart();
   } catch (e) { console.warn('poll failed', e); }
 }
-
-document.querySelectorAll('.tab').forEach(btn => {
-  btn.addEventListener('click', async () => {
-    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    windowHours = Number(btn.dataset.hours);
-    await load();
-  });
-});
-
+document.querySelectorAll('.tab').forEach(btn => btn.addEventListener('click', async () => {
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active')); btn.classList.add('active');
+  windowHours = Number(btn.dataset.hours); await load();
+}));
 function connect() {
   const src = new EventSource('/api/stream');
-  src.onmessage = (ev) => {
-    let msg;
-    try { msg = JSON.parse(ev.data); } catch { return; }
+  src.onmessage = ev => {
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === 'reading' || msg.type === 'state') {
       renderSnapshot(msg.status || msg);
-      if (msg.data) {
-        const idx = history.findIndex(r => r.minute === msg.data.minute);
-        if (idx >= 0) history[idx] = msg.data; else history.push(msg.data);
-        renderChart();
-      }
-    } else if (msg.type === 'snapshot') {
-      renderSnapshot(msg);
-      load();
-    }
+      if (msg.data) { const i = history.findIndex(r => r.minute === msg.data.minute); if (i >= 0) history[i] = msg.data; else history.push(msg.data); renderChart(); }
+    } else if (msg.type === 'snapshot') { renderSnapshot(msg); load(); }
   };
-  src.onerror = () => {}; // EventSource reconnects itself; periodic polling is the fallback
+  src.onerror = () => {};
 }
-load();
-connect();
-setInterval(load, 60000);
+load(); connect(); setInterval(load, 60000);
 </script>
 </body>
 </html>

@@ -27,6 +27,10 @@ async def stream(request):
     return web.Response(text="", headers={"Cache-Control": "no-cache, no-transform"})
 
 
+async def health(request):
+    return web.json_response({"ok": True})
+
+
 class AuthApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.env = patch.dict(os.environ, CREDENTIALS, clear=True)
@@ -42,6 +46,7 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         application.router.add_post("/api/auth/logout", dashboard.handle_auth_logout)
         application.router.add_get("/assets/app.js", asset)
         application.router.add_get("/api/stream", stream)
+        application.router.add_get("/healthz", health)
         self.client = TestClient(TestServer(application))
         await self.client.start_server()
 
@@ -111,6 +116,26 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_logout_requires_a_session(self):
         response = await self.client.post("/api/auth/logout")
         self.assertEqual(response.status, 401)
+
+    async def test_logout_revokes_a_copied_token(self):
+        login = await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+        )
+        token = login.cookies[SESSION_COOKIE].value
+        self.assertEqual((await self.client.post("/api/auth/logout")).status, 200)
+        replay = await self.client.get(
+            "/api/private", headers={"Cookie": f"{SESSION_COOKIE}={token}"}
+        )
+        self.assertEqual(replay.status, 401)
+
+    async def test_health_requires_a_session(self):
+        self.assertEqual((await self.client.get("/healthz")).status, 401)
+        response = await self.client.get(
+            "/healthz",
+            headers={"Authorization": encode_basic_auth("alice", "correct horse")},
+        )
+        self.assertEqual(response.status, 200)
 
     async def test_logout_rejects_cross_origin_and_keeps_session(self):
         await self.client.post(

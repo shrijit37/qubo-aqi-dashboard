@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getHistoryFull, getInsights, getLatest, getOutdoor } from '../lib/api'
 import { category, dateTimeLabel, fmtNum, heatColor, localHour, timeLabel } from '../lib/format'
 import { readCachedValue, writeCache } from '../lib/cache'
@@ -29,12 +29,19 @@ export default function Insights() {
   const [modalOpen, setModalOpen] = useState(false)
   const [localLatest, setLocalLatest] = useState(null)
   const [, forceTick] = useState(0)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const loadAll = useCallback(async () => {
     try {
       const [ins, out, hist, latest] = await Promise.all([
         getInsights(), getOutdoor(168), getHistoryFull(), getLatest(),
       ])
+      if (!mounted.current) return
       setInsights(ins)
       setOutdoor(out)
       setIndoorRows(hist.readings || [])
@@ -48,6 +55,7 @@ export default function Insights() {
         latest: latest.latest || null,
       })
     } catch (error) {
+      if (!mounted.current) return
       console.warn('load failed', error)
       const cached = readCachedValue(INSIGHTS_CACHE)
       if (cached) {

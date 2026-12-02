@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import os
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,7 @@ from aqi_auth import (
     create_session_token,
     credentials_match,
     session_days,
+    session_secret,
     verify_session_token,
 )
 
@@ -47,6 +49,23 @@ class SessionTokenTests(unittest.TestCase):
         self.assertIsNone(verify_session_token("not-a-token"))
         self.assertIsNone(verify_session_token("a.b.c"))
         self.assertIsNone(verify_session_token(None))
+
+    def test_old_session_version_is_rejected(self):
+        token, _ = create_session_token("alice", now=1_000, ttl=60, secret=b"one", version=1)
+        self.assertIsNotNone(
+            verify_session_token(token, now=1_030, secret=b"one", min_version=1)
+        )
+        self.assertIsNone(
+            verify_session_token(token, now=1_030, secret=b"one", min_version=2)
+        )
+
+    def test_signing_key_is_not_derived_from_the_password(self):
+        with patch.dict(os.environ, CREDENTIALS, clear=True):
+            derived = hashlib.sha256(
+                b"aqi-session-v1:alice:correct horse"
+            ).digest()
+            self.assertNotEqual(session_secret(), derived)
+            self.assertEqual(len(session_secret()), 32)
 
 
 class CredentialTests(unittest.TestCase):

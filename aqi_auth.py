@@ -19,6 +19,7 @@ import hmac
 import json
 import logging
 import os
+import secrets
 import time
 from typing import Any
 
@@ -28,6 +29,8 @@ DEFAULT_SESSION_DAYS = 30
 MAX_SESSION_DAYS = 365
 _PARTIAL_CONFIG_WARNED = False
 _NO_CREDENTIALS_WARNED = False
+_FALLBACK_SECRET = secrets.token_bytes(32)
+_FALLBACK_SECRET_WARNED = False
 
 
 def auth_enabled() -> bool:
@@ -75,16 +78,22 @@ def session_ttl_seconds() -> int:
 def session_secret() -> bytes:
     """Return the cookie signing key.
 
-    An explicit ``AQI_SESSION_SECRET`` is preferred. Otherwise the key is
-    derived from the configured username/password, so changing the password
-    invalidates every existing session (the desired behaviour).
+    Production resolves a high-entropy key at startup (``AQI_SESSION_SECRET``
+    or one generated and persisted in the database). The random per-process
+    fallback keeps tokens unforgeable even when that wiring is skipped; the
+    only cost is that sessions do not survive a restart.
     """
+    global _FALLBACK_SECRET_WARNED
     explicit = os.getenv("AQI_SESSION_SECRET")
     if explicit:
         return explicit.encode("utf-8")
-    user = os.getenv("AQI_USERNAME", "")
-    password = os.getenv("AQI_PASSWORD", "")
-    return hashlib.sha256(f"aqi-session-v1:{user}:{password}".encode("utf-8")).digest()
+    if not _FALLBACK_SECRET_WARNED:
+        LOG.warning(
+            "AQI_SESSION_SECRET is unset; using a random per-process key. "
+            "Installed apps will need to sign in again after a restart."
+        )
+        _FALLBACK_SECRET_WARNED = True
+    return _FALLBACK_SECRET
 
 
 def _b64encode(raw: bytes) -> str:
@@ -102,11 +111,17 @@ def create_session_token(
     now: float | None = None,
     ttl: int | None = None,
     secret: bytes | None = None,
+    version: int = 0,
 ) -> tuple[str, int]:
     """Create ``(token, expires_at)`` for a user."""
     issued_at = int(time.time() if now is None else now)
     lifetime = session_ttl_seconds() if ttl is None else int(ttl)
-    payload = {"sub": user, "iat": issued_at, "exp": issued_at + lifetime}
+    payload = {
+        "sub": user,
+        "iat": issued_at,
+        "exp": issued_at + lifetime,
+        "ver": int(version),
+    }
     encoded = _b64encode(
         json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     )
@@ -121,8 +136,9 @@ def verify_session_token(
     *,
     now: float | None = None,
     secret: bytes | None = None,
+    min_version: int = 0,
 ) -> dict[str, Any] | None:
-    """Return the token payload when the signature and expiry are valid."""
+    """Return the token payload when the signature, expiry and version are valid."""
     if not token or token.count(".") != 1:
         return None
     encoded, supplied_signature = token.split(".", 1)
@@ -147,6 +163,9 @@ def verify_session_token(
         return None
     current_time = int(time.time() if now is None else now)
     if expires_at <= current_time:
+        return None
+    version = payload.get("ver", 0)
+    if not isinstance(version, int) or version < min_version:
         return None
     return payload
 

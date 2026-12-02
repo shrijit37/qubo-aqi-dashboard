@@ -21,8 +21,12 @@ export function LiveProvider({ children }) {
   const [reconnectKey, setReconnectKey] = useState(0)
   const listeners = useRef(new Set())
   const snapshot = useRef({ ...(cached.current || {}) })
+  // False after unmount (for example when signing out). Late responses must
+  // never repopulate the offline cache that sign-out just cleared.
+  const active = useRef(true)
 
   const commit = useCallback((patch) => {
+    if (!active.current) return
     snapshot.current = { ...snapshot.current, ...patch, savedAt: Date.now() }
     writeCache(SNAPSHOT_KEY, snapshot.current)
     setLastUpdated(snapshot.current.savedAt)
@@ -61,8 +65,12 @@ export function LiveProvider({ children }) {
   }, [commit])
 
   useEffect(() => {
-    getLatest()
-      .then((data) => absorb(data))
+    active.current = true
+    const controller = new AbortController()
+    getLatest(controller.signal)
+      .then((data) => {
+        if (active.current) absorb(data)
+      })
       .catch(() => {})
 
     setConnection(navigator.onLine ? 'connecting' : 'offline')
@@ -77,6 +85,8 @@ export function LiveProvider({ children }) {
       setConnection(navigator.onLine ? 'reconnecting' : 'offline')
     }
     return () => {
+      active.current = false
+      controller.abort()
       stream.close()
     }
   }, [absorb, reconnectKey])

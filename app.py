@@ -21,6 +21,7 @@ import io
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -576,11 +577,22 @@ def same_origin_request(request: web.Request) -> bool:
     return parsed.scheme in ("http", "https") and parsed.netloc == request.host
 
 
+def session_version(request: web.Request) -> int:
+    """Return the current revocation generation for signed sessions."""
+    try:
+        return int(request.app.get("session_version", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def current_session(request: web.Request) -> dict[str, Any] | None:
     """Accept either the persistent session cookie or legacy Basic auth."""
     if basic_token_matches(request.headers.get("Authorization", "")):
         return {"sub": os.getenv("AQI_USERNAME"), "basic": True}
-    payload = verify_session_token(request.cookies.get(SESSION_COOKIE))
+    payload = verify_session_token(
+        request.cookies.get(SESSION_COOKIE),
+        min_version=session_version(request),
+    )
     if payload and payload.get("sub") == os.getenv("AQI_USERNAME"):
         return payload
     return None
@@ -622,13 +634,14 @@ async def auth_middleware(request: web.Request, handler: Any) -> web.StreamRespo
     """Protect the API while letting the public app shell render the login UI.
 
     Static files and the SPA shell contain no private data. All ``/api/*``
-    routes except the auth handshake require a valid session cookie (or the
-    legacy Basic-auth header for scripts and monitoring).
+    routes except the auth handshake and ``/healthz`` require a valid session
+    cookie (or the legacy Basic-auth header for scripts and monitoring).
     """
     if not auth_enabled():
         return await handler(request)
     path = request.path
-    if not path.startswith("/api/") or path.startswith("/api/auth/"):
+    protected = path.startswith("/api/") or path == "/healthz"
+    if not protected or path.startswith("/api/auth/"):
         return await handler(request)
     if current_session(request):
         return await handler(request)
@@ -689,7 +702,9 @@ async def handle_auth_login(request: web.Request) -> web.Response:
             headers={"Cache-Control": "no-store"},
         )
     _LOGIN_FAILURES.pop(address, None)
-    token, expires_at = create_session_token(username)
+    token, expires_at = create_session_token(
+        username, version=session_version(request)
+    )
     response = web.json_response({
         "ok": True,
         "authenticated": True,
@@ -716,6 +731,16 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
             status=401,
             headers={"Cache-Control": "no-store"},
         )
+    # Advance the revocation generation so the signed token is useless even if
+    # it was copied before the browser dropped the cookie.
+    version = session_version(request) + 1
+    request.app["session_version"] = version
+    hub = request.app.get("hub")
+    if hub is not None:
+        try:
+            hub.store.set_setting("session_version", version)
+        except Exception:  # noqa: BLE001 - revocation must still clear the cookie
+            LOG.warning("Could not persist session revocation", exc_info=True)
     response = web.json_response({"ok": True, "authenticated": False})
     response.del_cookie(SESSION_COOKIE, path="/")
     return response
@@ -931,10 +956,32 @@ async def handle_health(request: web.Request) -> web.Response:
     return web.json_response(health, status=200 if health["readings"] > 0 else 503)
 
 
+def ensure_session_secret(store: Store) -> None:
+    """Resolve a stable, high-entropy cookie signing key.
+
+    An explicit ``AQI_SESSION_SECRET`` wins. Otherwise a random key is created
+    once and stored in the database, so sessions survive container restarts
+    without ever deriving the key from the login password.
+    """
+    if os.getenv("AQI_SESSION_SECRET"):
+        return
+    secret = store.get_setting("session_secret")
+    if not isinstance(secret, str) or len(secret) < 32:
+        secret = secrets.token_urlsafe(48)
+        store.set_setting("session_secret", secret)
+        LOG.info("Generated a persistent session signing key")
+    os.environ["AQI_SESSION_SECRET"] = secret
+
+
 async def on_startup(app: web.Application) -> None:
     store = Store(DB_PATH)
     hub = Hub(store)
     app["hub"] = hub
+    try:
+        app["session_version"] = int(store.get_setting("session_version", 0) or 0)
+    except (TypeError, ValueError):
+        app["session_version"] = 0
+    ensure_session_secret(store)
     stop = asyncio.Event()
     app["stop"] = stop
     app["outdoor_session"] = ClientSession(trust_env=True)

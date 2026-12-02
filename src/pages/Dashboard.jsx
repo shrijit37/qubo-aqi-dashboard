@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getHistory, getLatest } from '../lib/api'
 import { category, dateTimeLabel, timeLabel } from '../lib/format'
 import { readCachedValue, writeCache } from '../lib/cache'
@@ -9,6 +9,7 @@ import AqiCrystalBall from '../components/AqiCrystalBall'
 import { Link } from 'react-router-dom'
 
 const HOURS = [1, 6, 24]
+const MAX_CACHED_ROWS = 2000
 
 const Icon = ({ children }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -23,16 +24,25 @@ export default function Dashboard() {
   const [localLatest, setLocalLatest] = useState(null)
   const [localSummary, setLocalSummary] = useState(null)
   const [, forceTick] = useState(0)
+  const mounted = useRef(true)
+  const cachePayload = useRef(null)
 
   const cacheKey = `history:${windowHours}`
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const load = useCallback(async () => {
     try {
       const [latest, hist] = await Promise.all([getLatest(), getHistory(windowHours)])
+      if (!mounted.current) return
       if (latest.latest) setLocalLatest(latest.latest)
       if (latest.summary_24h) setLocalSummary(latest.summary_24h)
       setHistory(hist.readings || [])
     } catch (error) {
+      if (!mounted.current) return
       console.warn('poll failed', error)
       const cached = readCachedValue(cacheKey)
       if (cached) {
@@ -50,11 +60,37 @@ export default function Dashboard() {
   }, [load])
 
   // Keep the last successful window on disk so a cold offline launch is useful.
+  // Writes are debounced and capped: SSE updates arrive every minute, and the
+  // 168h window can otherwise stringify thousands of rows on each reading.
   useEffect(() => {
-    if (history.length) {
-      writeCache(cacheKey, { readings: history, latest: localLatest, summary: localSummary })
+    cachePayload.current = {
+      cacheKey,
+      readings: history,
+      latest: localLatest,
+      summary: localSummary,
     }
   }, [cacheKey, history, localLatest, localSummary])
+
+  const persistHistory = useCallback(() => {
+    const payload = cachePayload.current
+    if (!mounted.current || !payload || !payload.readings.length) return
+    writeCache(payload.cacheKey, {
+      readings: payload.readings.slice(-MAX_CACHED_ROWS),
+      latest: payload.latest,
+      summary: payload.summary,
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!history.length) return undefined
+    const timer = setTimeout(persistHistory, 2000)
+    return () => clearTimeout(timer)
+  }, [history, localLatest, localSummary, cacheKey, persistHistory])
+
+  useEffect(() => {
+    window.addEventListener('pagehide', persistHistory)
+    return () => window.removeEventListener('pagehide', persistHistory)
+  }, [persistHistory])
 
   useEffect(() => subscribe((msg) => {
     if (msg.type === 'reading' && msg.data) {

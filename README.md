@@ -23,7 +23,9 @@ indoor-vs-outdoor insights.
   an expired session does. Legacy HTTP Basic auth is still accepted for scripts
   and monitoring. If only one credential is present the API fails closed; if
   both are absent the API also stays closed unless `AQI_AUTH_DISABLED=1` is set
-  for local development.
+  for local development. Signing out also advances a server-side revocation
+  generation, so a copied cookie stops working immediately (every device is
+  signed out, which is fine for this single-user app).
 
 ## Frontend
 
@@ -116,7 +118,7 @@ image, so production needs only one container.
 | `AQI_PASSWORD` | — | Dashboard login password (required in production) |
 | `AQI_AUTH_DISABLED` | — | Set to `1` only for local development without credentials |
 | `AQI_SESSION_DAYS` | `30` | How long an installed PWA stays signed in |
-| `AQI_SESSION_SECRET` | derived | Optional explicit cookie signing key; rotate to revoke every session |
+| `AQI_SESSION_SECRET` | generated | Cookie signing key; generated once and stored in the database when unset. Rotate it to revoke every session |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 The dashboard is read-only; it never sends control commands to the purifier

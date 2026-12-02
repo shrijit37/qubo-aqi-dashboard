@@ -37,7 +37,9 @@ async function request(url, options = {}) {
     ? await response.json().catch(() => null)
     : null
   if (response.status === 401) {
-    notifyUnauthorized()
+    // A failed login is not a session expiry: keep cached readings and let the
+    // login screen show the inline error.
+    if (!url.startsWith('/api/auth/login')) notifyUnauthorized()
     throw new AuthError(body?.message || 'Sign in to continue.', response.status, body)
   }
   if (!response.ok) {
@@ -50,7 +52,7 @@ async function request(url, options = {}) {
   return body
 }
 
-export const getLatest = () => request('/api/latest')
+export const getLatest = (signal) => request('/api/latest', { signal })
 export const getHistory = (hours) => request(`/api/history?hours=${hours}`)
 export const getHistoryFull = () => request('/api/history?hours=168&limit=10000')
 export const getOutdoor = (hours = 168) => request(`/api/outdoor?hours=${hours}`)

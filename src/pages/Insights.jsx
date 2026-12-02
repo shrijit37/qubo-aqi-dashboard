@@ -6,6 +6,7 @@ import { useLive } from '../hooks/useLive'
 import { useNow } from '../hooks/useNow'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import LineChart from '../components/LineChart'
+import NightAirLab from '../components/NightAirLab'
 import LocationModal from '../components/LocationModal'
 import StatBento from '../components/StatBento'
 
@@ -370,6 +371,8 @@ export default function Insights() {
           <div className="empty">No data in this window yet.</div>
         )}
       </div>
+
+      <NightAirLab outdoorPulse={outdoorPulse} />
 
       <div className="card panel">
         <div className="panel-head">

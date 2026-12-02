@@ -34,6 +34,7 @@ from aiohttp import ClientSession, ClientTimeout, web
 from qubopy import QuboAuth, QuboClient, QuboMqttEvent, QuboMqttListener
 from qubopy.devices import QuboAirPurifier
 
+import night_air
 from aqi_auth import (
     SESSION_COOKIE,
     auth_enabled,
@@ -57,6 +58,7 @@ STATIC_DIR = Path(os.getenv("STATIC_DIR", str(Path(__file__).parent / "dist")))
 PORT = int(os.getenv("PORT", "3000"))
 REFRESH_INTERVAL = max(10, int(os.getenv("REFRESH_INTERVAL", "30")))
 OPENMETEO_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 
 CSP = (
@@ -131,6 +133,17 @@ CREATE TABLE IF NOT EXISTS outdoor (
     fetched_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_outdoor_hour ON outdoor(hour);
+
+CREATE TABLE IF NOT EXISTS weather (
+    hour        INTEGER PRIMARY KEY,
+    temp        REAL,
+    rh          REAL,
+    pressure    REAL,
+    wind_speed  REAL,
+    wind_dir    REAL,
+    fetched_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_weather_hour ON weather(hour);
 """
 
 
@@ -317,6 +330,7 @@ class Store:
         loc = {"name": name, "latitude": round(lat, 6), "longitude": round(lon, 6)}
         self.set_setting("location", loc)
         self.conn.execute("DELETE FROM outdoor")
+        self.conn.execute("DELETE FROM weather")
         self.set_setting("outdoor_current", None)
         self.conn.commit()
         return loc
@@ -346,6 +360,27 @@ class Store:
             }
             for r in rows
         ]
+
+    def upsert_weather(
+        self, hour: int, temp: float | None, rh: float | None,
+        pressure: float | None, wind_speed: float | None, wind_dir: float | None,
+    ) -> None:
+        self.conn.execute(
+            "INSERT INTO weather(hour, temp, rh, pressure, wind_speed, wind_dir, fetched_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(hour) DO UPDATE SET temp = excluded.temp, rh = excluded.rh, "
+            "pressure = excluded.pressure, wind_speed = excluded.wind_speed, "
+            "wind_dir = excluded.wind_dir, fetched_at = excluded.fetched_at",
+            (hour, temp, rh, pressure, wind_speed, wind_dir, utc_iso()),
+        )
+        self.conn.commit()
+
+    def weather_history(self, hours: float) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM weather WHERE hour >= ? ORDER BY hour ASC",
+            (int(time.time() - hours * 3600),),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def outdoor_summary(self, hours: float = 24) -> dict[str, Any]:
         row = self.conn.execute(
@@ -563,11 +598,47 @@ async def fetch_outdoor(hub: Hub, session: web.ClientSession, loc: dict[str, Any
             })
         hub.status["outdoor_last_fetch"] = utc_iso()
         LOG.info("Outdoor data refreshed for %s", loc.get("name"))
+        await fetch_weather(hub, session, loc)
         hub.publish({"type": "outdoor", "status": hub.snapshot()})
         return True
     except Exception as exc:  # noqa: BLE001
         hub.status["outdoor_error"] = str(exc)
         LOG.warning("Open-Meteo fetch failed: %s", exc)
+        return False
+
+
+async def fetch_weather(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> bool:
+    """Hourly outside temperature/humidity/wind, used by the Night Air Lab."""
+    params = {
+        "latitude": loc["latitude"], "longitude": loc["longitude"],
+        "hourly": "temperature_2m,relative_humidity_2m,pressure_msl,wind_speed_10m,wind_direction_10m",
+        "past_days": "2", "forecast_days": "1",
+        "timeformat": "unixtime", "timezone": "UTC",
+    }
+    try:
+        async with session.get(WEATHER_URL, params=params, timeout=ClientTimeout(total=25)) as resp:
+            resp.raise_for_status()
+            data = await resp.json()
+        hourly = data.get("hourly") or {}
+        times = hourly.get("time") or []
+        for i, ts in enumerate(times):
+            hour = int(ts) // 3600 * 3600
+            if hour < time.time() - 49 * 3600:
+                continue
+            def value(key: str) -> float | None:
+                values = hourly.get(key) or [None] * len(times)
+                v = values[i] if i < len(values) else None
+                return float(v) if v is not None else None
+            hub.store.upsert_weather(
+                hour, value("temperature_2m"), value("relative_humidity_2m"),
+                value("pressure_msl"), value("wind_speed_10m"), value("wind_direction_10m"),
+            )
+        hub.status["weather_last_fetch"] = utc_iso()
+        hub.status.pop("weather_error", None)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        hub.status["weather_error"] = str(exc)
+        LOG.warning("Open-Meteo weather fetch failed: %s", exc)
         return False
 
 
@@ -1006,6 +1077,22 @@ async def handle_insights_api(request: web.Request) -> web.Response:
     })
 
 
+async def handle_hypothesis(request: web.Request) -> web.Response:
+    """Night Air Lab: timing evidence for the post-sunset infiltration theory."""
+    hub: Hub = request.app["hub"]
+    try:
+        hours = min(max(float(request.query.get("hours", "48")), 6), 168)
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(reason="Invalid hours")
+    return web.json_response(night_air.analyze(
+        hub.store.history(hours, 10000),
+        hub.store.outdoor_history(hours),
+        hub.store.weather_history(hours),
+        hub.store.location(),
+        hours,
+    ))
+
+
 async def handle_location_get(request: web.Request) -> web.Response:
     return web.json_response({"location": request.app["hub"].store.location()})
 
@@ -1165,6 +1252,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/history", handle_history)
     app.router.add_get("/api/outdoor", handle_outdoor)
     app.router.add_get("/api/insights", handle_insights_api)
+    app.router.add_get("/api/hypothesis", handle_hypothesis)
     app.router.add_get("/api/location", handle_location_get)
     app.router.add_post("/api/location", handle_location_post)
     app.router.add_get("/api/geocode", handle_geocode)

@@ -76,6 +76,7 @@ indoor-vs-outdoor insights.
   **iOS Safari deliberately ignores `user-scalable=no`** for accessibility, so
   pinch-zoom still works there. That is an accepted trade-off — the hardening
   is for accidental app-like taps, not for blocking assistive technology.
+- **Night Air Lab** (Insights): tests the post-sunset infiltration theory visually. It plots indoor/outdoor PM2.5 with outside temperature and sunset markers, then scores five timing checks: lagged indoor/outdoor correlation, the indoor/outdoor ratio jump after sunset, how many hours after sunset the rise starts, day-vs-night particle decay half-life, and outdoor cooling. Hourly outside temperature/humidity/pressure/wind come from Open-Meteo and are stored in the `weather` table. With no indoor temperature/RH/CO₂ sensor connected, the result is explicitly labelled timing evidence, not proof of a stack draught.
 - **Offline freshness**: cached readings stay available, but the offline banner,
   hero badge and Insights header say `Cached · not live` with the age of the
   last real reading. Ages keep ticking without a network call. A successful

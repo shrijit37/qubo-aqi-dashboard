@@ -62,6 +62,7 @@ export const getHistory = (hours) => request(`/api/history?hours=${hours}`)
 export const getHistoryFull = () => request('/api/history?hours=168&limit=10000')
 export const getOutdoor = (hours = 168) => request(`/api/outdoor?hours=${hours}`)
 export const getInsights = () => request('/api/insights')
+export const getHypothesis = (hours = 48) => request(`/api/hypothesis?hours=${hours}`)
 export const getGeocode = (q) => request(`/api/geocode?q=${encodeURIComponent(q)}`)
 
 export function saveLocation(name, latitude, longitude) {

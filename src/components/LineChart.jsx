@@ -16,10 +16,16 @@ export default function LineChart({
   gradientId = 'seriesFade',
   tooltip,
   ariaLabel = 'PM2.5 chart',
+  yMinRight = 0,
+  yMaxRight = 100,
+  rightLabel = '',
+  markers = [],
 }) {
   const [hover, setHover] = useState(null)
   const H = height
-  const iw = W - L - R
+  const hasRightAxis = series.some((s) => s.axis === 'right')
+  const plotRight = hasRightAxis ? 48 : R
+  const iw = W - L - plotRight
   const ih = H - T - B
   const [t0, t1] = domain
   const span = Math.max(1, t1 - t0)
@@ -29,9 +35,11 @@ export default function LineChart({
     points: s.data.map((d) => ({
       ...d,
       x: L + ((d.t - t0) / span) * iw,
-      y: T + ih - (d.v / yMax) * ih,
+      y: s.axis === 'right'
+        ? T + ih - ((d.v - yMinRight) / (yMaxRight - yMinRight)) * ih
+        : T + ih - (d.v / yMax) * ih,
     })),
-  })), [series, t0, span, iw, yMax, ih])
+  })), [series, t0, span, iw, yMax, yMinRight, yMaxRight, ih])
 
   const handleMove = (event) => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -77,16 +85,41 @@ export default function LineChart({
           const gy = T + ih - (v / yMax) * ih
           return (
             <g key={v}>
-              <line className="gridline" x1={L} y1={gy} x2={W - R} y2={gy} />
+              <line className="gridline" x1={L} y1={gy} x2={W - plotRight} y2={gy} />
               <text className="axis" x={L - 9} y={gy + 4} textAnchor="end">{v}</text>
             </g>
           )
         })}
+        {hasRightAxis && [0, 0.5, 1].map((f) => {
+          const gy = T + ih - f * ih
+          const value = yMinRight + f * (yMaxRight - yMinRight)
+          return (
+            <text
+              key={`right-${f}`}
+              className="axis right-axis"
+              x={W - plotRight + 6}
+              y={gy + 4}
+            >
+              {Math.round(value)}{rightLabel ? ` ${rightLabel}` : ''}
+            </text>
+          )
+        })}
+
+        {markers.filter((m) => m.t >= t0 && m.t <= t1).map((m) => {
+          const x = L + ((m.t - t0) / span) * iw
+          return (
+            <g key={`${m.label}-${m.t}`}>
+              <line x1={x} y1={T} x2={x} y2={T + ih} stroke="#fbbf24" strokeWidth="1.2" strokeDasharray="3 4" opacity=".7" />
+              <text className="axis marker-label" x={x + 4} y={T + 11} fill="#fbbf24">{m.label}</text>
+            </g>
+          )
+        })}
+
         {xTicks.map((t, i) => (
           <text
             key={t}
             className="axis"
-            x={i === 0 ? L : i === 1 ? (L + W - R) / 2 : W - R}
+            x={i === 0 ? L : i === 1 ? (L + W - plotRight) / 2 : W - plotRight}
             y={H - 5}
             textAnchor={i === 0 ? 'start' : i === 1 ? 'middle' : 'end'}
           >

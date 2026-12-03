@@ -675,9 +675,27 @@ class StreamRevocationTests(unittest.IsolatedAsyncioTestCase):
             response.release()
 
 
+class _FakeConn:
+    def __init__(self, store):
+        self.store = store
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def execute(self, *args, **kwargs):
+        return self
+
+    def fetchone(self):
+        return None
+
+
 class SecretStore:
     def __init__(self):
         self.values = {}
+        self.conn = _FakeConn(self)
 
     def get_setting(self, key, default=None):
         return self.values.get(key, default)

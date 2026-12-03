@@ -1311,9 +1311,24 @@ def ensure_session_secret(store: Store) -> None:
         return
     secret = store.get_setting("session_secret")
     if not isinstance(secret, str) or len(secret) < 32:
-        secret = secrets.token_urlsafe(48)
-        store.set_setting("session_secret", secret)
-        LOG.info("Generated a persistent session signing key")
+        # Two workers starting against the same volume must agree on one key:
+        # claim it under a write lock and re-read before generating a new one.
+        with store.conn:
+            store.conn.execute("BEGIN IMMEDIATE")
+            row = store.conn.execute(
+                "SELECT value FROM settings WHERE key = 'session_secret'"
+            ).fetchone()
+            if row is not None:
+                try:
+                    candidate = json.loads(row[0])
+                except (json.JSONDecodeError, TypeError):
+                    candidate = None
+                if isinstance(candidate, str) and len(candidate) >= 32:
+                    secret = candidate
+            if not isinstance(secret, str) or len(secret) < 32:
+                secret = secrets.token_urlsafe(48)
+                store.set_setting("session_secret", secret)
+                LOG.info("Generated a persistent session signing key")
     os.environ["AQI_SESSION_SECRET"] = secret
 
 

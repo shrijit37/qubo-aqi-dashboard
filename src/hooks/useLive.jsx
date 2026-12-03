@@ -134,7 +134,9 @@ export function LiveProvider({ children }) {
     // Opening the transport is not fresh data; wait for a reading (or the
     // initial /api/latest fetch) before hiding the cached-data markers.
     stream.onopen = () => setConnection((current) => (
-      current === 'offline' || current === 'reconnecting' ? current : 'connecting'
+      current === 'offline' || current === 'reconnecting' || current === 'live'
+        ? current
+        : 'connecting'
     ))
     stream.onmessage = (event) => {
       let message

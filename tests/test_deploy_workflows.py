@@ -30,7 +30,7 @@ class DeployWorkflowTests(unittest.TestCase):
     def test_staging_token_has_permissions_for_branch_lookup(self):
         permissions = self.staging["jobs"]["deploy"].get("permissions", self.staging.get("permissions", {}))
         self.assertEqual(permissions.get("contents"), "read")
-        self.assertEqual(permissions.get("actions"), "read")
+        self.assertNotIn("actions", permissions)
 
     def test_staging_triggers_on_every_non_master_push(self):
         push = self.staging["on"]["push"]
@@ -47,6 +47,7 @@ class DeployWorkflowTests(unittest.TestCase):
         script = self.step(self.staging, "Resolve target branch and commit")["run"]
         self.assertLess(script.index('[ "$branch" = master ]'), script.index("api.github.com"))
         self.assertLess(script.index("Invalid branch name"), script.index("api.github.com"))
+        self.assertIn("Could not resolve the HEAD of branch", script)
 
     def test_deploy_base_urls_are_pinned(self):
         for workflow in (self.staging, self.production):

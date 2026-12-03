@@ -21,7 +21,6 @@ concurrency:
 
 permissions:
   contents: read   # required for the branch-HEAD lookup in the dispatch path
-  actions: read
 
 jobs:
   deploy:
@@ -59,11 +58,14 @@ jobs:
             # A dispatch runs at the ref the workflow was started from, so
             # GITHUB_SHA is not the requested branch's head. Look it up.
             encoded="$(jq -rn --arg b "$branch" '$b | @uri')"
-            sha="$(curl -fsS \
+            if ! sha="$(curl -fsS \
               -H "Authorization: Bearer ${GITHUB_TOKEN}" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/${REPOSITORY}/branches/${encoded}" \
-              | jq -r '.commit.sha')"
+              | jq -r '.commit.sha')"; then
+              echo "::error::Could not resolve the HEAD of branch: $branch"
+              exit 1
+            fi
           fi
 
           if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then

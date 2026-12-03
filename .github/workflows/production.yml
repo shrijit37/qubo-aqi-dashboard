@@ -41,7 +41,7 @@ jobs:
           PRODUCTION_SHA: ${{ steps.target.outputs.sha }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_PROD_APP_UUID: ${{ secrets.COOLIFY_PROD_APP_UUID }}
-          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
+          COOLIFY_BASE_URL: https://coolify.shrijit.tech
         run: |
           set -euo pipefail
           if [ -z "${COOLIFY_TOKEN:-}" ] || [ -z "${COOLIFY_PROD_APP_UUID:-}" ]; then
@@ -62,7 +62,7 @@ jobs:
           PRODUCTION_SHA: ${{ steps.target.outputs.sha }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_PROD_APP_UUID: ${{ secrets.COOLIFY_PROD_APP_UUID }}
-          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
+          COOLIFY_BASE_URL: https://coolify.shrijit.tech
         run: |
           set -euo pipefail
           curl -fsS -X POST \

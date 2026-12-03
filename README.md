@@ -148,7 +148,8 @@ branch, pins the exact commit SHA, and triggers a deploy. Because GitHub reads
 the workflow from the pushed ref, this workflow must exist on every branch that
 should drive staging. `master` is explicitly excluded by both the trigger and a
 job-level guard, so production pushes and merges never move staging. The
-`concurrency` group cancels an older pending run when a newer commit arrives.
+`concurrency` group cancels older queued or in-progress runs when a newer commit
+arrives.
 Keep production on its own application/database and staging on its own `/data`
 volume and credentials so staging experiments never write into production
 readings.
@@ -169,10 +170,12 @@ Configure the workflows with these repository secrets:
 | `COOLIFY_APP_UUID` | UUID of the staging application in Coolify |
 | `COOLIFY_PROD_APP_UUID` | UUID of the production application in Coolify |
 
-The optional `COOLIFY_BASE_URL` repository variable overrides the deployment
-API base URL. Both workflows can also be run manually from the Actions tab;
-staging requires an explicit branch and refuses `master`. Staging uses its own
-`/data` volume and database, so it never writes into the production readings.
+The deployment API base URL is pinned to a trusted HTTPS host in the workflows;
+it is not a configurable variable, so the deploy token is never sent to a host
+chosen outside code review. Both workflows can also be run manually from the
+Actions tab; staging requires an explicit branch and refuses `master`. Staging
+uses its own `/data` volume and database, so it never writes into the
+production readings. See `DEPLOY.md` for the trust model around shared secrets.
 
 ## Manual verification checklist
 

@@ -43,9 +43,18 @@ whatever the branch happens to point at when the build starts. On manual staging
 runs the workflow looks up the requested branch's HEAD through the GitHub API,
 because `GITHUB_SHA` otherwise points at the ref where the dispatch started.
 
-Runs are serialized per target: a newer staging push cancels an older pending
-staging run so the newest branch head wins; production deploys are not
-cancelled once started.
+Runs are serialized per target: a newer staging push cancels older **queued or
+in-progress** staging runs so the newest branch head wins; production deploys
+are not cancelled once started.
+
+**Trust model:** these are repository secrets, so workflows running from any
+branch can read them. Anyone who can push a branch can change that branch's
+copy of `staging.yml` and therefore obtain production deploy capability,
+because `COOLIFY_TOKEN` and `COOLIFY_PROD_APP_UUID` are shared secrets. If that
+is not the intended trust boundary, restrict branch write access or move the
+production secret into a protected GitHub environment with required
+reviewers. This split separates deployments by event; it is not a privilege
+boundary between branches.
 
 **Important:** for push events GitHub reads the workflow definition from the
 pushed branch itself. Every branch that should drive staging must therefore
@@ -59,9 +68,10 @@ Configure these as repository secrets — never commit their values:
 - `COOLIFY_APP_UUID` — identifier of the staging application.
 - `COOLIFY_PROD_APP_UUID` — identifier of the production application.
 
-Optional repository variable:
-
-- `COOLIFY_BASE_URL` — overrides the deployment API base URL.
+The deployment API base URL is pinned to the trusted HTTPS host in both
+workflows. It is deliberately not configurable through a repository variable:
+an authenticated `Bearer` token must never be sent to a host chosen outside
+code review.
 
 The staging application must also set the **build arg** `APP_ENV=staging`. The
 frontend's build-time branch auto-detection only recognizes `pwa-hardening`, so

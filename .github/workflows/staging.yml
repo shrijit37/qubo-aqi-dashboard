@@ -42,6 +42,20 @@ jobs:
 
           if [ "$EVENT" = "workflow_dispatch" ]; then
             branch="$DISPATCH_BRANCH"
+          fi
+
+          # Validate before any API call so bad input fails with an explicit
+          # message instead of a generic 404 from the branch lookup.
+          if [ -z "$branch" ] || [ "$branch" = master ]; then
+            echo "::error::Refusing to deploy master to staging."
+            exit 1
+          fi
+          if ! printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
+            echo "::error::Invalid branch name: $branch"
+            exit 1
+          fi
+
+          if [ "$EVENT" = "workflow_dispatch" ]; then
             # A dispatch runs at the ref the workflow was started from, so
             # GITHUB_SHA is not the requested branch's head. Look it up.
             encoded="$(jq -rn --arg b "$branch" '$b | @uri')"
@@ -52,14 +66,6 @@ jobs:
               | jq -r '.commit.sha')"
           fi
 
-          if [ -z "$branch" ] || [ "$branch" = master ]; then
-            echo "::error::Refusing to deploy master to staging."
-            exit 1
-          fi
-          if ! printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
-            echo "::error::Invalid branch name: $branch"
-            exit 1
-          fi
           if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
             echo "::error::Could not resolve a commit SHA for branch: $branch"
             exit 1
@@ -74,7 +80,7 @@ jobs:
           STAGING_SHA: ${{ steps.target.outputs.sha }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
-          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
+          COOLIFY_BASE_URL: https://coolify.shrijit.tech
         run: |
           set -euo pipefail
           if [ -z "${COOLIFY_TOKEN:-}" ] || [ -z "${COOLIFY_APP_UUID:-}" ]; then
@@ -95,7 +101,7 @@ jobs:
           STAGING_SHA: ${{ steps.target.outputs.sha }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
-          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
+          COOLIFY_BASE_URL: https://coolify.shrijit.tech
         run: |
           set -euo pipefail
           curl -fsS -X POST \

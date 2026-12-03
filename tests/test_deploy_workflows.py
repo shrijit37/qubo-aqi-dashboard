@@ -36,10 +36,26 @@ class DeployWorkflowTests(unittest.TestCase):
 
     def test_staging_rejects_master_on_manual_dispatch(self):
         self.assertIn("branch", self.staging["on"]["workflow_dispatch"]["inputs"])
-        steps = self.staging["jobs"]["deploy"]["steps"]
-        resolve = next(s for s in steps if s["name"] == "Resolve target branch and commit")
+        resolve = self.step(self.staging, "Resolve target branch and commit")
         self.assertIn("[ \"$branch\" = master ]", resolve["run"])
         self.assertIn("exit 1", resolve["run"])
+
+    def test_staging_validates_branch_before_any_api_lookup(self):
+        script = self.step(self.staging, "Resolve target branch and commit")["run"]
+        self.assertLess(script.index('[ "$branch" = master ]'), script.index("api.github.com"))
+        self.assertLess(script.index("Invalid branch name"), script.index("api.github.com"))
+
+    def test_deploy_base_urls_are_pinned(self):
+        for workflow in (self.staging, self.production):
+            for step in workflow["jobs"]["deploy"]["steps"]:
+                url = step.get("env", {}).get("COOLIFY_BASE_URL")
+                if url is not None:
+                    self.assertTrue(url.startswith("https://"), url)
+                    self.assertNotIn("vars.", url)
+
+    @staticmethod
+    def step(workflow, name):
+        return next(s for s in workflow["jobs"]["deploy"]["steps"] if s["name"] == name)
 
     def test_staging_pins_the_pushed_commit_on_its_own_app(self):
         steps = self.staging["jobs"]["deploy"]["steps"]
@@ -72,6 +88,7 @@ class DeployWorkflowTests(unittest.TestCase):
             "COOLIFY_PROD_APP_UUID",
             "APP_ENV=staging",
             "merged pull requests",
+            "Trust model",
             "Debugging a failed deployment",
         ):
             self.assertIn(expected, guide)

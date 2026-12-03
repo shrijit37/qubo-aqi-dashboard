@@ -171,7 +171,7 @@ image, so production needs only one container.
 | `AQI_AUTH_DISABLED` | — | Set to `1` only for local development without credentials |
 | `AQI_SESSION_DAYS` | `30` | How long an installed PWA stays signed in |
 | `AQI_SESSION_SECRET` | generated | Cookie signing key; generated once and stored in the database when unset. Rotate it to revoke every session |
-| `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For`/`X-Forwarded-Proto` may be trusted (e.g. `172.18.0.0/16`). Private peers are **not** trusted implicitly; set this when behind a reverse proxy, especially when it terminates TLS |
+| `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For`/`X-Forwarded-Proto` may be trusted. List **every** proxy hop in front of the app (e.g. `172.18.0.0/16,10.0.0.0/8` when an internal proxy sits behind the edge); a hop that is not listed becomes the rate-limit key for all clients behind it. Private peers are **not** trusted implicitly; set this when behind a reverse proxy, especially when it terminates TLS |
 | `AQI_ALLOWED_ORIGINS` | — | Comma-separated canonical `scheme://host[:port]` origins accepted for cookie-authenticated writes when the public hostname differs from the internal `Host` header |
 | `AQI_COOKIE_INSECURE_LOCAL` | — | Set to `1` for plain-HTTP local development so the session cookie omits the `Secure` flag |
 | `APP_ENV` (build arg) | auto | `staging` when built from the `pwa-hardening` branch (`COOLIFY_BRANCH`/`GITHUB_REF_NAME`) or when explicitly set; otherwise `production`, so production never claims to be staging |

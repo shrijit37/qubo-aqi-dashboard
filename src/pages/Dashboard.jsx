@@ -24,7 +24,9 @@ export default function Dashboard() {
     connection, lastUpdated, subscribe,
   } = useLive()
   const now = useNow()
-  const cached = connection !== 'live'
+  // A cold first load has no reading yet, so it must not claim to be showing
+  // cached data. Only stale *existing* readings get the cached marker.
+  const cached = connection !== 'live' && Boolean(lastUpdated)
   const [history, setHistory] = useState([])
   const [windowHours, setWindowHours] = useState(6)
   const [localLatest, setLocalLatest] = useState(null)

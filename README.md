@@ -122,14 +122,16 @@ Re-score past data (dry run by default) with
 
 ## Staging deployment
 
-`stage.aqi.shrijit.tech` is a Coolify application that tracks only the
-designated **`staging`** branch. `.github/workflows/staging.yml` runs on pushes
-to `staging` (and on manual dispatch, which is also pinned to `staging`), points
-the staging application at that branch and triggers a deploy. Feature-branch
-pushes never repoint the shared staging app. The `concurrency` group cancels an
-older run when a newer staging commit arrives. Keep production on its own
-application/database and staging on its own `/data` volume and credentials so
-staging experiments never write into production readings.
+`stage.aqi.shrijit.tech` is a Coolify application that tracks the latest commit
+pushed to **any branch except `master`**. `.github/workflows/staging.yml` runs on
+every such push (and on manual dispatch with a branch input), repoints the
+staging application at that branch and triggers a deploy. Because GitHub reads
+the workflow from the pushed ref, this workflow must exist on every branch that
+should drive staging. `master` is explicitly excluded, so production pushes and
+merges never move staging. The `concurrency` group cancels an older run when a
+newer commit arrives. Keep production on its own application/database and
+staging on its own `/data` volume and credentials so staging experiments never
+write into production readings.
 
 Configure the workflow with two repository secrets:
 

@@ -1,12 +1,19 @@
 name: Deploy staging
 
-# Only the designated staging branch may repoint the shared staging app.
-# Feature-branch pushes must never replace what is running on staging.
+# Staging follows the latest commit pushed to any non-master branch. GitHub
+# reads this file from the pushed ref, so every active branch needs this
+# workflow; master is excluded so a production push cannot move staging.
 on:
   push:
-    branches:
-      - staging
+    branches-ignore:
+      - master
   workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to put on staging (master is refused)
+        required: true
+        type: string
+        default: shadow-forecast
 
 concurrency:
   group: aqi-staging
@@ -19,11 +26,31 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      # Even a manual dispatch is pinned to the staging branch, so a feature
-      # branch cannot accidentally become the staging deployment.
-      - name: Point Coolify staging at the staging branch
+      - name: Resolve target branch
+        id: target
         env:
-          STAGING_BRANCH: staging
+          EVENT: ${{ github.event_name }}
+          PUSHED_BRANCH: ${{ github.ref_name }}
+          DISPATCH_BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          branch="$PUSHED_BRANCH"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            branch="$DISPATCH_BRANCH"
+          fi
+          if [ -z "$branch" ] || [ "$branch" = master ]; then
+            echo "::error::Refusing to deploy master to staging."
+            exit 1
+          fi
+          if ! printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
+            echo "::error::Invalid branch name: $branch"
+            exit 1
+          fi
+          echo "name=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Point Coolify staging at the pushed branch
+        env:
+          STAGING_BRANCH: ${{ steps.target.outputs.name }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
           COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
@@ -42,6 +69,7 @@ jobs:
 
       - name: Trigger staging deploy
         env:
+          STAGING_BRANCH: ${{ steps.target.outputs.name }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
           COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
@@ -50,4 +78,4 @@ jobs:
           curl -fsS -X POST \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
             "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true"
-          echo "::notice::Staging deploy queued from the staging branch (${GITHUB_SHA})."
+          echo "::notice::Staging deploy queued from ${STAGING_BRANCH} (${GITHUB_SHA})."

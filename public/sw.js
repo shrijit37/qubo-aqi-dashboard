@@ -27,40 +27,48 @@ const isShell = (url) => (
   isImage(url)
 )
 
-// Runtime writes must be attached to the fetch event: a worker can be
-// terminated as soon as respondWith settles, leaving the cache stale forever.
-const store = (event, key, response) => event.waitUntil(
-  caches.open(CACHE).then((cache) => cache.put(key, response.clone()))
-)
+// Runtime writes are part of the network promise, which is registered with
+// event.waitUntil() synchronously before any await. A worker can be terminated
+// as soon as respondWith settles, so a write started later would be lost.
+const write = (key, response) => caches.open(CACHE)
+  .then((cache) => cache.put(key, response.clone()))
 
-async function cacheFirst(request, event) {
-  const cached = await caches.match(request)
-  if (cached) return cached
-  const response = await fetch(request)
-  if (response.ok) store(event, request, response)
-  return response
+function cacheFirst(request, event) {
+  const network = fetch(request).then(async (response) => {
+    if (response.ok) await write(request, response)
+    return response
+  })
+  event.waitUntil(network)
+  return caches.match(request).then((cached) => cached || network)
 }
 
-async function staleWhileRevalidate(request, event) {
-  const cached = await caches.match(request)
+function staleWhileRevalidate(request, event) {
   const network = fetch(request)
-    .then((response) => {
-      if (response.ok) store(event, request, response)
+    .then(async (response) => {
+      if (response.ok) await write(request, response)
       return response
     })
     .catch(() => null)
-  return cached || (await network) || new Response('', { status: 504 })
+  event.waitUntil(network)
+  return caches.match(request).then(
+    (cached) => cached || network || new Response('', { status: 504 }),
+  )
 }
 
-async function navigationResponse(request, event) {
-  const network = fetch(request).catch(() => null)
+function navigationResponse(request, event) {
+  const network = fetch(request)
+    .then(async (response) => {
+      if (response.ok) await write('/', response)
+      return response
+    })
+    .catch(() => null)
+  event.waitUntil(network)
   const timeout = new Promise((resolve) => setTimeout(() => resolve(null), NAVIGATION_TIMEOUT_MS))
-  const response = await Promise.race([network, timeout])
-  if (response && response.ok) {
-    store(event, '/', response)
-    return response
-  }
-  return (await caches.match('/')) || (await caches.match(OFFLINE_URL)) || Response.error()
+  return Promise.race([network, timeout]).then((response) => (
+    response && response.ok
+      ? response
+      : caches.match('/').then((cached) => cached || caches.match(OFFLINE_URL))
+  ))
 }
 
 self.addEventListener('install', (event) => {

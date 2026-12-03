@@ -1143,7 +1143,9 @@ async def handle_history(request: web.Request) -> web.Response:
     hub: Hub = request.app["hub"]
     try:
         hours = min(max(float(request.query.get("hours", "24")), 0.02), 720)
-        limit = min(max(int(request.query.get("limit", "10000")), 1), 10000)
+        # 168 hours of one-minute readings is ~10,080 rows; allow a small
+        # margin so a 7-day fetch is not silently truncated at the newest end.
+        limit = min(max(int(request.query.get("limit", "10100")), 1), 10100)
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(reason="Invalid hours or limit")
     rows = hub.store.history(hours, limit)

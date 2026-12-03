@@ -58,9 +58,11 @@ capability by design. Production is deliberately different: `production.yml`
 declares `environment: production`, and its credentials are **environment
 secrets with different names** (`COOLIFY_PROD_TOKEN`, `COOLIFY_PROD_APP_UUID`)
 that no repository-level secret can override. The environment must have a
-deployment branch policy limited to `master` and required reviewers, so editing
-a branch's workflow copy cannot reach production. The event split alone is not
-a privilege boundary — the environment configuration is. Note that a manual
+deployment branch policy limited to `master`, so editing a branch's workflow
+copy cannot reach production. Reviewers may be added for a manual approval
+gate, but that means each `master` push waits for approval instead of deploying
+automatically. The event split alone is not a privilege boundary — the
+environment configuration is. Note that a manual
 dispatch from a non-master ref reaches environment approval before the
 `Refuse non-master refs` step fails; this is noisy but cannot deploy because
 the branch policy rejects the ref.
@@ -82,8 +84,9 @@ Never commit credential values. Configure:
 
 The production job never reads `COOLIFY_TOKEN` or any other repository secret,
 so there is no fallback to a staging-capable token. Configure a deployment
-branch policy on the `production` environment that allows only `master`, and
-enable required reviewers. A branch can edit its own workflow copy, but it
+branch policy on the `production` environment that allows only `master`.
+Required reviewers are optional and add an approval step to every `master`
+push. A branch can edit its own workflow copy, but it
 cannot bypass the environment's branch policy or its secrets. Remove any old
 repository-level `COOLIFY_PROD_APP_UUID`; it is no longer used.
 

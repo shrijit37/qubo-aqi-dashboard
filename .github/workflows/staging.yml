@@ -30,12 +30,18 @@ jobs:
         id: target
         env:
           EVENT: ${{ github.event_name }}
+          DELETED: ${{ github.event.deleted }}
           PUSHED_BRANCH: ${{ github.ref_name }}
           DISPATCH_BRANCH: ${{ inputs.branch }}
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if [ "$EVENT" = "push" ] && [ "${DELETED:-}" = "true" ]; then
+            echo "::notice::Branch deleted; skipping staging deploy."
+            exit 0
+          fi
+
           branch="$PUSHED_BRANCH"
           sha="$GITHUB_SHA"
 

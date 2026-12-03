@@ -173,7 +173,9 @@ Production credentials are **never repository secrets**: `production.yml` uses
 the protected `production` environment and reads only `COOLIFY_PROD_TOKEN` and
 `COOLIFY_PROD_APP_UUID` defined on that environment. There is no fallback to a
 repository-level token. Restrict the environment to `master` with a deployment
-branch policy and enable required reviewers. See `DEPLOY.md`.
+branch policy allowing only `master`. Required reviewers are optional: if you
+enable them, each `master` push waits for an approval before deploying.
+See `DEPLOY.md`.
 
 The deployment API base URL is pinned to a trusted HTTPS host in the workflows;
 it is not a configurable variable, so the deploy token is never sent to a host

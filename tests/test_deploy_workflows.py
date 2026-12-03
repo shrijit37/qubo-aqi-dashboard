@@ -49,6 +49,14 @@ class DeployWorkflowTests(unittest.TestCase):
         self.assertLess(script.index("Invalid branch name"), script.index("api.github.com"))
         self.assertIn("Could not resolve the HEAD of branch", script)
 
+    def test_deleted_branch_skips_staging(self):
+        script = self.step(self.staging, "Resolve target branch and commit")["run"]
+        env = dict(os.environ, EVENT="push", DELETED="true", PUSHED_BRANCH="gone",
+                   DISPATCH_BRANCH="", GITHUB_SHA="a" * 40, GITHUB_OUTPUT="/dev/null")
+        result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Branch deleted", result.stdout)
+
     def test_deploy_base_urls_are_pinned(self):
         for workflow in (self.staging, self.production):
             for step in workflow["jobs"]["deploy"]["steps"]:

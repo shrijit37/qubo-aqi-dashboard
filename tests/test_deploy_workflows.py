@@ -1,0 +1,75 @@
+"""Guards for the production/staging workflow split."""
+
+import unittest
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - workflow tests are dev-only
+    yaml = None
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipIf(yaml is None, "PyYAML is required for workflow tests")
+class DeployWorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.staging = cls.load("staging.yml")
+        cls.production = cls.load("production.yml")
+
+    @staticmethod
+    def load(name):
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        # BaseLoader keeps `on` as a string instead of YAML 1.1's boolean True.
+        return yaml.load(text, Loader=yaml.BaseLoader)
+
+    def test_staging_triggers_on_every_non_master_push(self):
+        push = self.staging["on"]["push"]
+        self.assertEqual(push["branches-ignore"], ["master"])
+        self.assertNotIn("branches", push)
+
+    def test_staging_rejects_master_on_manual_dispatch(self):
+        self.assertIn("branch", self.staging["on"]["workflow_dispatch"]["inputs"])
+        steps = self.staging["jobs"]["deploy"]["steps"]
+        resolve = next(s for s in steps if s["name"] == "Resolve target branch and commit")
+        self.assertIn("[ \"$branch\" = master ]", resolve["run"])
+        self.assertIn("exit 1", resolve["run"])
+
+    def test_staging_pins_the_pushed_commit_on_its_own_app(self):
+        steps = self.staging["jobs"]["deploy"]["steps"]
+        payload = next(s for s in steps if s["name"] == "Point Coolify staging at the pushed commit")
+        self.assertIn("git_commit_sha", payload["run"])
+        self.assertIn("secrets.COOLIFY_APP_UUID", payload["env"]["COOLIFY_APP_UUID"])
+        self.assertNotIn("COOLIFY_PROD_APP_UUID", str(payload))
+
+    def test_production_triggers_only_on_master(self):
+        push = self.production["on"]["push"]
+        self.assertEqual(push["branches"], ["master"])
+        self.assertNotIn("branches-ignore", push)
+        self.assertEqual(
+            self.production["jobs"]["deploy"]["if"],
+            "github.ref == 'refs/heads/master'",
+        )
+
+    def test_production_pins_master_commit_on_a_separate_app(self):
+        steps = self.production["jobs"]["deploy"]["steps"]
+        payload = next(s for s in steps if s["name"] == "Point Coolify production at the master commit")
+        self.assertIn("git_commit_sha", payload["run"])
+        self.assertIn("secrets.COOLIFY_PROD_APP_UUID", payload["env"]["COOLIFY_PROD_APP_UUID"])
+        self.assertNotIn("secrets.COOLIFY_APP_UUID", str(payload))
+
+    def test_deployment_guide_is_present(self):
+        guide = (ROOT / "DEPLOY.md").read_text()
+        for expected in (
+            "COOLIFY_TOKEN",
+            "COOLIFY_APP_UUID",
+            "COOLIFY_PROD_APP_UUID",
+            "merged pull requests",
+            "Debugging a failed deployment",
+        ):
+            self.assertIn(expected, guide)
+
+
+if __name__ == "__main__":
+    unittest.main()

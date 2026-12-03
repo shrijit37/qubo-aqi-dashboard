@@ -126,37 +126,50 @@ Re-score past data (dry run by default) with
 `python3 scripts/backfill_forecast.py --db test.sqlite3 --hours 48`; add
 `--write` to persist the historical predictions in `forecast_log`.
 
-## Staging deployment
+## Deployment
 
-`stage.aqi.shrijit.tech` is a Coolify application that tracks the latest commit
-pushed to **any branch except `master`**. `.github/workflows/staging.yml` runs on
-every such push (and on manual dispatch with a branch input), repoints the
-staging application at that branch and triggers a deploy. Because GitHub reads
+`master` drives production only; every other branch drives staging only. See
+`DEPLOY.md` for the full setup, workflow descriptions, required secrets, and a
+debugging checklist.
+
+### Production
+
+`.github/workflows/production.yml` runs on every push to `master` — including
+merges, which arrive as a push — and deploys the live application at that exact
+commit. Direct commits are covered by the same trigger. Staging is never
+touched by a `master` push.
+
+### Staging
+
+`stage.aqi.shrijit.tech` tracks the latest commit pushed to **any branch except
+`master`**. `.github/workflows/staging.yml` runs on every such push (and on
+manual dispatch with a branch input), repoints the staging application at that
+branch, pins the exact commit SHA, and triggers a deploy. Because GitHub reads
 the workflow from the pushed ref, this workflow must exist on every branch that
-should drive staging. `master` is explicitly excluded, so production pushes and
-merges never move staging. The `concurrency` group cancels an older run when a
-newer commit arrives. Keep production on its own application/database and
-staging on its own `/data` volume and credentials so staging experiments never
-write into production readings.
+should drive staging. `master` is explicitly excluded by both the trigger and a
+job-level guard, so production pushes and merges never move staging. The
+`concurrency` group cancels an older pending run when a newer commit arrives.
+Keep production on its own application/database and staging on its own `/data`
+volume and credentials so staging experiments never write into production
+readings.
 
-The staging footer identifies the build from `APP_ENV`
-(`Staging build · <commit>`). **Set the build arg `APP_ENV=staging` on the
-staging application**: build-time branch auto-detection only recognizes
-`pwa-hardening`, so builds from other non-`master` branches would otherwise
-render as `Production build`. In Coolify enable **Advanced → Build → Source
+The staging footer identifies the build automatically from the tracked branch
+(`Staging build · <commit>`). In Coolify enable **Advanced → Build → Source
 commit availability** so `SOURCE_COMMIT` reaches the build; otherwise pass
 `APP_COMMIT` as a build arg. Production builds say `Production build`.
 
-Configure the workflow with two repository secrets:
+Configure the workflows with these repository secrets:
 
 | Secret | Value |
 |---|---|
 | `COOLIFY_TOKEN` | Coolify API token with deploy access |
 | `COOLIFY_APP_UUID` | UUID of the staging application in Coolify |
+| `COOLIFY_PROD_APP_UUID` | UUID of the production application in Coolify |
 
-The workflow can also be run manually from the Actions tab with an explicit
-branch (`master` is refused). Staging uses its own `/data` volume and database,
-so it never writes into the production readings.
+The optional `COOLIFY_BASE_URL` repository variable overrides the deployment
+API base URL. Both workflows can also be run manually from the Actions tab;
+staging requires an explicit branch and refuses `master`. Staging uses its own
+`/data` volume and database, so it never writes into the production readings.
 
 ## Manual verification checklist
 

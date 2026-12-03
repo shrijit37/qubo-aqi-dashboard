@@ -1,0 +1,71 @@
+name: Deploy production
+
+# master pushes — both direct commits and merged pull requests — deploy the
+# live application only. Staging is a separate Coolify app and is never touched
+# by this workflow.
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: aqi-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve production commit
+        id: target
+        env:
+          PRODUCTION_BRANCH: master
+        run: |
+          set -euo pipefail
+          sha="$GITHUB_SHA"
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::Could not resolve the master commit SHA."
+            exit 1
+          fi
+          echo "branch=$PRODUCTION_BRANCH" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Point Coolify production at the master commit
+        env:
+          PRODUCTION_BRANCH: ${{ steps.target.outputs.branch }}
+          PRODUCTION_SHA: ${{ steps.target.outputs.sha }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          COOLIFY_PROD_APP_UUID: ${{ secrets.COOLIFY_PROD_APP_UUID }}
+          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${COOLIFY_TOKEN:-}" ] || [ -z "${COOLIFY_PROD_APP_UUID:-}" ]; then
+            echo "::error::COOLIFY_TOKEN and COOLIFY_PROD_APP_UUID repository secrets are required."
+            exit 1
+          fi
+          payload="$(jq -n --arg branch "$PRODUCTION_BRANCH" --arg sha "$PRODUCTION_SHA" \
+            '{git_branch: $branch, git_commit_sha: $sha}')"
+          curl -fsS -X PATCH \
+            -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$payload" \
+            "${COOLIFY_BASE_URL}/api/v1/applications/${COOLIFY_PROD_APP_UUID}" >/dev/null
+
+      - name: Trigger production deploy
+        env:
+          PRODUCTION_BRANCH: ${{ steps.target.outputs.branch }}
+          PRODUCTION_SHA: ${{ steps.target.outputs.sha }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          COOLIFY_PROD_APP_UUID: ${{ secrets.COOLIFY_PROD_APP_UUID }}
+          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
+        run: |
+          set -euo pipefail
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
+            "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_PROD_APP_UUID}&force=true"
+          echo "::notice::Production deploy queued from ${PRODUCTION_BRANCH} (${PRODUCTION_SHA})."

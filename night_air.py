@@ -199,6 +199,12 @@ def analyze(
         idx = night_index(h)
         return "night" if idx is None or idx >= 0 else "day"
 
+    # Solar events are day-scoped, but the checks below touch thousands of
+    # hours/minutes. Resolve each hour once instead of rescanning candidate
+    # sun events inside every loop (this endpoint is polled every 2 minutes).
+    night_by_hour = {h: night_index(h) for h in all_hours}
+    phase_by_hour = {h: phase(h) for h in all_hours}
+
     series = []
     for h in all_hours:
         w = wx.get(h, {})
@@ -211,8 +217,8 @@ def analyze(
             "pressure": w.get("pressure"),
             "wind_speed": w.get("wind_speed"),
             "wind_dir": w.get("wind_dir"),
-            "phase": phase(h),
-            "night_index": night_index(h),
+            "phase": phase_by_hour[h],
+            "night_index": night_by_hour[h],
         })
 
     # 1. Lag correlation: indoor(hour) vs outdoor(hour - lag).
@@ -246,7 +252,7 @@ def analyze(
     def ratio_between(lo: float, hi: float) -> tuple[float | None, int]:
         ins, outs = [], []
         for h in all_hours:
-            idx = night_index(h)
+            idx = night_by_hour[h]
             if idx is None or not (lo <= idx < hi):
                 continue
             if h in indoor and h in out_pm and out_pm[h] > 0:
@@ -290,7 +296,9 @@ def analyze(
         k = math.log(first / last) / ((run[-1] - run[0]) / 60)
         if k > 0:
             half = math.log(2) / k
-            (night_half if phase(_hour(run[len(run) // 2])) == "night" else day_half).append(half)
+            hour = _hour(run[len(run) // 2])
+            kind = phase_by_hour.get(hour) or phase(hour)
+            (night_half if kind == "night" else day_half).append(half)
 
     run: list[int] = []
     for minute in ordered:

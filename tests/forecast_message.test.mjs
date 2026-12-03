@@ -8,22 +8,29 @@ const base = {
   improvement_status: 'expected',
   improvement_min: 5,
   target_band: 'moderate',
+  target_aqi: 100,
   anchor_aqi: 101,
 }
 
 test('shows an expected crossing even when the slope is classified steady', () => {
   const message = forecastMessage(base, null)
-  assert.match(message.headline, /^Drifting down — could reach Moderate in ~5 min/)
+  assert.match(message.headline, /^Drifting down — could reach AQI 100 or better in ~5 min/)
 })
 
 test('improving slopes keep the stronger wording', () => {
   const message = forecastMessage({ ...base, direction: 'improving' }, null)
-  assert.match(message.headline, /^Trending down — could reach Moderate in ~5 min/)
+  assert.match(message.headline, /^Trending down — could reach AQI 100 or better in ~5 min/)
 })
 
-test('sensitive-group target is spelled out instead of sounding like a worsening', () => {
-  const message = forecastMessage({ ...base, target_band: 'sensitive', anchor_aqi: 151 }, null)
-  assert.match(message.headline, /Unhealthy for sensitive groups band/)
+test('the target is an AQI ceiling, not a claimed band transition', () => {
+  const message = forecastMessage({ ...base, target_band: 'sensitive', target_aqi: 150, anchor_aqi: 151 }, null)
+  assert.match(message.headline, /AQI 150 or better/)
+  assert.doesNotMatch(message.headline, /Unhealthy for sensitive groups band/)
+})
+
+test('without a numeric target the copy falls back to the band label', () => {
+  const message = forecastMessage({ ...base, target_aqi: null }, null)
+  assert.match(message.headline, /Moderate/)
 })
 
 test('15-min copy uses the 15-min count, not the total comparison count', () => {

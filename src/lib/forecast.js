@@ -25,10 +25,11 @@ export function forecastMessage(forecast, accuracy = null) {
   }
 
   const { direction, improvement_status: status, improvement_min: minutes } = forecast
-  // The sensitive-group band has a long official label; keep it explicit
-  // rather than letting "reach unhealthy..." read like a worsening trend.
-  const target = forecast.target_band === 'sensitive'
-    ? 'the Unhealthy for sensitive groups band'
+  // `target_band` is the AQI upper bound of the next lower band, not a
+  // guaranteed category change: the air may already be in that band. Quote
+  // the threshold so the copy cannot imply a transition that never happens.
+  const target = forecast.target_aqi != null
+    ? `AQI ${forecast.target_aqi} or better`
     : bandLabel(forecast.target_band)
   let headline
   if (status === 'already_best') {

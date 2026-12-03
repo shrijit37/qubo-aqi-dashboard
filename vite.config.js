@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -43,7 +44,25 @@ function pwaServiceWorker() {
   }
 }
 
+const appCommit = process.env.APP_COMMIT || process.env.GITHUB_SHA || process.env.VERCEL_GIT_COMMIT_SHA
+  || process.env.SOURCE_COMMIT || process.env.GIT_COMMIT || (() => {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  } catch {
+    return 'unknown'
+  }
+})()
+
+const buildBranch = process.env.COOLIFY_BRANCH || process.env.GITHUB_REF_NAME || ''
+// Coolify exposes COOLIFY_BRANCH during builds; the staging app tracks this
+// branch. An explicit APP_ENV always wins for other deployment setups.
+const appEnv = process.env.APP_ENV || (buildBranch === 'pwa-hardening' ? 'staging' : 'production')
+
 export default defineConfig({
+  define: {
+    __APP_COMMIT__: JSON.stringify(appCommit),
+    __APP_ENV__: JSON.stringify(appEnv),
+  },
   plugins: [react(), pwaServiceWorker()],
   base: '/',
   build: {

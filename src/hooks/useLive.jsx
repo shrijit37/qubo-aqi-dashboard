@@ -84,6 +84,12 @@ export function LiveProvider({ children }) {
       patch.latest = data.data
     }
     if (data.type === 'outdoor') setOutdoorPulse((value) => value + 1)
+    // A location change explicitly invalidates the forecast; allow a null
+    // payload here so the card cannot keep showing the previous place's trend.
+    if (data.type === 'forecast') {
+      setForecast(data.forecast)
+      patch.forecast = data.forecast
+    }
 
     if (Object.keys(patch).length) {
       const stamp = isReading ? readingTime(data) : null

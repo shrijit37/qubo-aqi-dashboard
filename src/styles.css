@@ -278,7 +278,9 @@ footer, .site-footer, .dashboard-footer, .page-footer { text-align: center; colo
   from { opacity: .2; transform: translate(-50%, -50%) scale(.94); }
   to { opacity: .38; transform: translate(-50%, -50%) scale(1.05); }
 }
-.hero-stage > * { position: relative; z-index: 1; }
+/* The decorative halo must not become a positioned child: that would add a
+   full-viewport gap above the orb. */
+.hero-stage > *:not(.hero-stage__halo) { position: relative; z-index: 1; }
 .hero-stage__head { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; }
 .hero-stage .aqi-ball { width: min(420px, 84vw); height: min(420px, 84vw); margin-top: 6px; }
 .hero-stage .aqi-ball__value { font-size: clamp(52px, 9vw, 84px); }

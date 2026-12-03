@@ -16,8 +16,18 @@ export default function InteractionHardening() {
       if (event.target instanceof Element && event.target.closest(EDITABLE)) return
       event.preventDefault()
     }
+    // CSS user-select:none handles text selection, but links and images can
+    // still be dragged out of the installed app.
+    const onDragStart = (event) => {
+      if (event.target instanceof Element && event.target.closest(EDITABLE)) return
+      event.preventDefault()
+    }
     document.addEventListener('contextmenu', onContextMenu)
-    return () => document.removeEventListener('contextmenu', onContextMenu)
+    document.addEventListener('dragstart', onDragStart)
+    return () => {
+      document.removeEventListener('contextmenu', onContextMenu)
+      document.removeEventListener('dragstart', onDragStart)
+    }
   }, [])
 
   return null

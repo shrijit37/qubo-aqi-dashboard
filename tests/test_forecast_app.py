@@ -5,7 +5,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -122,6 +122,35 @@ class ForecastApiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("recent", body)
                 finally:
                     await client.close()
+            finally:
+                store.close()
+
+    async def test_location_change_invalidates_the_forecast(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store, minute = seeded_store(Path(tmp) / "aqi.sqlite3")
+            try:
+                hub = dashboard.Hub(store)
+                self.assertTrue(hub.refresh_forecast(minute)["available"])
+                application = web.Application()
+                application["hub"] = hub
+                application["outdoor_session"] = SimpleNamespace()
+                application.router.add_post("/api/location", dashboard.handle_location_post)
+                client = TestClient(TestServer(application))
+                await client.start_server()
+                try:
+                    with patch.object(dashboard, "fetch_outdoor", new_callable=AsyncMock):
+                        response = await client.post(
+                            "/api/location",
+                            json={"name": "Elsewhere", "latitude": 10.0, "longitude": 20.0},
+                        )
+                    self.assertEqual(response.status, 200)
+                finally:
+                    await client.close()
+                self.assertIsNone(hub.forecast)
+                self.assertIsNone(hub.snapshot()["forecast"])
+                self.assertEqual(store.conn.execute(
+                    "SELECT COUNT(*) FROM forecast_log"
+                ).fetchone()[0], 0)
             finally:
                 store.close()
 

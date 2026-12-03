@@ -20,7 +20,8 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: read   # required for the branch-HEAD lookup in the dispatch path
+  actions: read
 
 jobs:
   deploy:

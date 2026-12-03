@@ -24,6 +24,11 @@ class DeployWorkflowTests(unittest.TestCase):
         # BaseLoader keeps `on` as a string instead of YAML 1.1's boolean True.
         return yaml.load(text, Loader=yaml.BaseLoader)
 
+    def test_staging_token_has_permissions_for_branch_lookup(self):
+        permissions = self.staging["jobs"]["deploy"].get("permissions", self.staging.get("permissions", {}))
+        self.assertEqual(permissions.get("contents"), "read")
+        self.assertEqual(permissions.get("actions"), "read")
+
     def test_staging_triggers_on_every_non_master_push(self):
         push = self.staging["on"]["push"]
         self.assertEqual(push["branches-ignore"], ["master"])

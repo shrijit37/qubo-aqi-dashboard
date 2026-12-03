@@ -42,26 +42,19 @@ export default function ForecastCard() {
   // The invalidation event matters even when the card was REST-only (live
   // forecast already null), so listen for it directly instead of relying on a
   // React state transition.
+  const invalidate = () => {
+    generation.current += 1
+    setRestForecast(null)
+    // Scores belong to the old location too; do not mix them with the new
+    // location's headline while waiting for the next REST poll.
+    setAccuracy(null)
+  }
   useEffect(() => subscribe((message) => {
-    if (message?.type === 'forecast' && message.forecast === null) {
-      generation.current += 1
-      setRestForecast(null)
-      // Scores belong to the old location too; do not mix them with the new
-      // location's headline while waiting for the next REST poll.
-      setAccuracy(null)
-    }
+    if (message?.type === 'forecast' && message.forecast === null) invalidate()
   }), [subscribe])
 
-  const previousForecast = useRef(forecast)
   useEffect(() => {
-    if (previousForecast.current !== null && forecast === null) {
-      generation.current += 1
-      setRestForecast(null)
-      // Scores belong to the old location too; do not mix them with the new
-      // location's headline while waiting for the next REST poll.
-      setAccuracy(null)
-    }
-    previousForecast.current = forecast
+    if (forecast === null) invalidate()
   }, [forecast])
 
   // SSE normally supplies the newest forecast. REST is the fallback when the
@@ -83,7 +76,7 @@ export default function ForecastCard() {
       <p className="forecast-card__headline" aria-live="polite">{message.headline}</p>
       <p className="forecast-card__meta">
         {message.detail}
-        {connection === 'live' ? '' : ' · cached'}
+        {connection === 'live' && shown?.available && forecast?.available ? '' : ' · cached'}
         {stale ? ` · last forecast ${ageLabel(forecastAt, now)}` : ''}
       </p>
       <p className="forecast-card__foot">Shadow only — never changes the fan.</p>

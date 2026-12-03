@@ -63,10 +63,14 @@ test('a REST response issued before invalidation is discarded', () => {
   assert.deepEqual(cleared, { current: null, accuracy: null })
 })
 
-test('an invalidated REST fallback cannot reappear after an unavailable SSE', () => {
+test('an unavailable SSE with no REST shows the collecting state', () => {
   const shown = selectForecast({ ...base, available: false, at_minute: 200 }, null)
   assert.equal(shown.available, false)
   assert.match(forecastMessage(shown).headline, /Collecting trend data/)
+})
+
+test('selectForecast always returns a value, never undefined', () => {
+  assert.equal(selectForecast(undefined, null), null)
 })
 
 test('no crossing falls back to a non-committal headline', () => {

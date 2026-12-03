@@ -39,9 +39,10 @@ test('15-min copy uses the 15-min count, not the total comparison count', () => 
   assert.doesNotMatch(message.detail, /120 live comparisons/)
 })
 
-test('explicit null clears the card instead of reviving a REST forecast', () => {
-  const old = { ...base, at_minute: 100 }
-  assert.equal(selectForecast(null, old), null)
+test('a null SSE with no usable REST stays empty, but a fresh REST result shows', () => {
+  assert.equal(selectForecast(null, null), null)
+  const freshRest = { ...base, available: true, at_minute: 100 }
+  assert.equal(selectForecast(null, freshRest), freshRest)
 })
 
 test('the newest usable forecast wins, including the REST fallback', () => {

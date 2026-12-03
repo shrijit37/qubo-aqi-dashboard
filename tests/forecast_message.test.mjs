@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { forecastMessage, selectForecast } from '../src/lib/forecast.js'
+import { forecastMessage, restForecastUpdate, selectForecast } from '../src/lib/forecast.js'
 
 const base = {
   available: true,
@@ -53,17 +53,17 @@ test('the newest usable forecast wins, including the REST fallback', () => {
   assert.equal(selectForecast(unavailable, old), old)
 })
 
+test('a REST response issued before invalidation is discarded', () => {
+  const response = { current: { ...base, available: true, at_minute: 100 }, accuracy: { mae_15m: 4 } }
+  // ForecastCard calls this with the generation captured at request time.
+  assert.equal(restForecastUpdate(0, 1, response), null)
+  assert.deepEqual(restForecastUpdate(1, 1, response), response)
+  const cleared = restForecastUpdate(1, 1, { current: null, accuracy: null })
+  assert.deepEqual(cleared, { current: null, accuracy: null })
+})
+
 test('an invalidated REST fallback cannot reappear after an unavailable SSE', () => {
-  // Mirrors ForecastCard's generation guard: a REST response issued before a
-  // location change is discarded, and an unavailable SSE must not revive it.
-  let rest = { ...base, available: true, at_minute: 100 }
-  let generation = 0
-  generation += 1 // location-change event
-  rest = null
-  const staleResponse = { ...base, available: true, at_minute: 100 }
-  const issuedGeneration = 0
-  if (issuedGeneration === generation) rest = staleResponse
-  const shown = selectForecast({ ...base, available: false, at_minute: 200 }, rest)
+  const shown = selectForecast({ ...base, available: false, at_minute: 200 }, null)
   assert.equal(shown.available, false)
   assert.match(forecastMessage(shown).headline, /Collecting trend data/)
 })

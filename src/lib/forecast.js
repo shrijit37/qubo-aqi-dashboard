@@ -12,6 +12,15 @@ const BAND_LABELS = {
 const bandLabel = (band) => BAND_LABELS[band] || band || 'a lower band'
 
 /** Pick the forecast to display: newest usable one, or null after invalidation. */
+/** Apply a REST response only if it was requested in the current generation. */
+export function restForecastUpdate(issued, generation, data) {
+  if (issued !== generation) return null
+  return {
+    current: data?.current ?? null,
+    accuracy: data?.accuracy ?? null,
+  }
+}
+
 export function selectForecast(sse, rest) {
   if (sse === null) return null
   const sseUsable = !!sse?.available

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { getForecast } from '../lib/api'
 import { ageLabel } from '../lib/format'
-import { forecastMessage, selectForecast } from '../lib/forecast'
+import { forecastMessage, restForecastUpdate, selectForecast } from '../lib/forecast'
 import { useLive } from '../hooks/useLive'
 import { useNow } from '../hooks/useNow'
 
@@ -22,12 +22,13 @@ export default function ForecastCard() {
       const issued = generation.current
       getForecast(controller.signal)
         .then((data) => {
-          if (!active || issued !== generation.current) return
-          setAccuracy(data?.accuracy || null)
+          if (!active) return
+          const update = restForecastUpdate(issued, generation.current, data)
+          if (!update) return
           // An explicit null current means the server has invalidated the
           // forecast (for example after a location change).
-          if (data?.current) setRestForecast(data.current)
-          else if (data && 'current' in data) setRestForecast(null)
+          setAccuracy(update.accuracy)
+          setRestForecast(update.current)
         })
         .catch(() => { /* offline: keep the last known scores and forecast */ })
     }
@@ -45,6 +46,9 @@ export default function ForecastCard() {
     if (message?.type === 'forecast' && message.forecast === null) {
       generation.current += 1
       setRestForecast(null)
+      // Scores belong to the old location too; do not mix them with the new
+      // location's headline while waiting for the next REST poll.
+      setAccuracy(null)
     }
   }), [subscribe])
 
@@ -53,6 +57,9 @@ export default function ForecastCard() {
     if (previousForecast.current !== null && forecast === null) {
       generation.current += 1
       setRestForecast(null)
+      // Scores belong to the old location too; do not mix them with the new
+      // location's headline while waiting for the next REST poll.
+      setAccuracy(null)
     }
     previousForecast.current = forecast
   }, [forecast])

@@ -137,6 +137,7 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(result["metrics"]["day_half_life_min"], 0.0)
         decay = next(c for c in result["checks"] if c["id"] == "decay")
         self.assertIn("day 0.0 min", decay["detail"])
+        self.assertFalse(decay["pass"])  # zero decay is not evidence of slow night clean-up
 
     def test_zero_ratio_cannot_pass(self):
         """A clean room with 0 indoor PM2.5 must not score a ratio jump."""

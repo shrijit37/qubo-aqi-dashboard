@@ -25,6 +25,9 @@ class LoggingStore(ForecastStoreMixin):
             raise ValueError("--db :memory: has no readings data; use a file database")
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
+
+    def prepare_for_writing(self) -> None:
+        """Create/migrate forecast tables only for --write runs."""
         self.conn.executescript(FORECAST_SCHEMA)
         self.ensure_forecast_columns()
 
@@ -40,6 +43,8 @@ def main() -> None:
     args = parser.parse_args()
 
     store = LoggingStore(Path(args.db))
+    if args.write:
+        store.prepare_for_writing()
     try:
         cutoff = int(time.time() - args.hours * 3600)
         rows = [

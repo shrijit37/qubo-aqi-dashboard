@@ -361,9 +361,8 @@ class Store(ForecastStoreMixin):
         self.set_setting("location", loc)
         self.conn.execute("DELETE FROM outdoor")
         self.conn.execute("DELETE FROM weather")
-        # Forecasts are location-specific: scoring old predictions against the
-        # new location's readings would be meaningless.
-        self.conn.execute("DELETE FROM forecast_log")
+        # Only outdoor data is location-specific; the forecast is fitted and
+        # scored from indoor readings, which this change does not touch.
         self.set_setting("outdoor_current", None)
         self.conn.commit()
         return loc
@@ -1393,11 +1392,8 @@ async def handle_location_post(request: web.Request) -> web.Response:
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise web.HTTPBadRequest(reason="Coordinates out of range")
     loc = hub.store.set_location(name, lat, lon)
-    # Forecast accuracy is scored against this location's readings. Drop the
-    # old history immediately so REST, the snapshot, and the dashboard card
-    # cannot show a prediction from the previous place until the next reading.
-    hub.forecast = None
-    hub.publish({"type": "forecast", "forecast": None})
+    # The shadow forecast is fitted and scored from indoor readings only, so
+    # changing the outdoor data location does not invalidate it.
     await fetch_outdoor(hub, request.app["outdoor_session"], loc)
     return web.json_response({"ok": True, "location": loc})
 

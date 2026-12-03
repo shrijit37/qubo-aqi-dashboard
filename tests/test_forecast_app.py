@@ -125,7 +125,7 @@ class ForecastApiTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 store.close()
 
-    async def test_location_change_invalidates_the_forecast(self):
+    async def test_location_change_keeps_the_indoor_forecast(self):
         with tempfile.TemporaryDirectory() as tmp:
             store, minute = seeded_store(Path(tmp) / "aqi.sqlite3")
             try:
@@ -146,11 +146,10 @@ class ForecastApiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response.status, 200)
                 finally:
                     await client.close()
-                self.assertIsNone(hub.forecast)
-                self.assertIsNone(hub.snapshot()["forecast"])
+                self.assertEqual(hub.snapshot()["forecast"]["at_minute"], minute)
                 self.assertEqual(store.conn.execute(
                     "SELECT COUNT(*) FROM forecast_log"
-                ).fetchone()[0], 0)
+                ).fetchone()[0], 1)
             finally:
                 store.close()
 

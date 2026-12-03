@@ -24,6 +24,34 @@ class SolarTests(unittest.TestCase):
         self.assertLess(e["solar_noon"], e["sunset"])
 
 
+    def test_polar_day_has_no_sunset(self):
+        summer = int(datetime(2026, 6, 21, tzinfo=timezone.utc).timestamp() // 86400)
+        north = night_air.sun_event(78.0, 15.0, summer)
+        self.assertEqual(north["polar"], "day")
+        self.assertIsNone(north["sunrise"])
+        self.assertIsNone(north["sunset"])
+        south = night_air.sun_event(-78.0, 15.0, summer)
+        self.assertEqual(south["polar"], "night")
+        self.assertIsNone(south["sunset"])
+
+    def test_polar_day_cannot_pass_ratio_check(self):
+        summer = int(datetime(2026, 6, 21, tzinfo=timezone.utc).timestamp() // 86400)
+        ev = night_air.sun_event(78.0, 15.0, summer)
+        noon = int(ev["solar_noon"] // 3600) * 3600 % 86400
+        readings, outdoor = [], []
+        for day in (summer - 1, summer):
+            for i in range(24):
+                h = day * 86400 + i * 3600
+                readings.append({"minute": h, "pm25": 100.0 if h % 86400 >= noon else 10.0})
+                outdoor.append({"hour": h, "pm25": 100.0})
+        loc = {"name": "Polar", "latitude": 78.0, "longitude": 15.0}
+        result = night_air.analyze(readings, outdoor, [], loc, 48)
+        self.assertTrue(result["available"])
+        self.assertIsNone(result["metrics"]["ratio_early"])
+        ratio = next(c for c in result["checks"] if c["id"] == "ratio")
+        self.assertFalse(ratio["pass"])
+
+
 class AnalyzeTests(unittest.TestCase):
     def build(self):
         start = (DAY - 1) * 86400

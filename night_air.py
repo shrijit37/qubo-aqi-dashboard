@@ -47,19 +47,31 @@ def _solar_terms(day_index: int) -> tuple[float, float]:
     return decl, eqtime
 
 
-def sun_event(lat: float, lon: float, day_index: int) -> dict[str, float | int]:
-    """Sunrise / solar noon / sunset as epoch seconds for one UTC calendar day."""
+def sun_event(lat: float, lon: float, day_index: int) -> dict[str, Any]:
+    """Sunrise / solar noon / sunset as epoch seconds for one UTC calendar day.
+
+    At polar latitudes the sun may never set or never rise. Those days are
+    flagged instead of clamping the hour angle and inventing an event.
+    """
     decl, eqtime = _solar_terms(day_index)
     phi = math.radians(lat)
     cos_ha = -math.tan(phi) * math.tan(decl)
-    ha = math.degrees(math.acos(max(-1.0, min(1.0, cos_ha))))
     noon_min = 720 - 4 * lon - eqtime
     base = day_index * 86400
+    noon = round(base + noon_min * 60)
+    if cos_ha < -1.0:  # polar day: the sun never sets
+        return {"day": day_index, "sunrise": None, "solar_noon": noon,
+                "sunset": None, "polar": "day"}
+    if cos_ha > 1.0:  # polar night: the sun never rises
+        return {"day": day_index, "sunrise": None, "solar_noon": noon,
+                "sunset": None, "polar": "night"}
+    ha = math.degrees(math.acos(cos_ha))
     return {
         "day": day_index,
         "sunrise": round(base + (noon_min - 4 * ha) * 60),
-        "solar_noon": round(base + noon_min * 60),
+        "solar_noon": noon,
         "sunset": round(base + (noon_min + 4 * ha) * 60),
+        "polar": None,
     }
 
 
@@ -149,12 +161,16 @@ def analyze(
     # to anchor to, including the first pre-dawn hours of the series.
     events = sun_events(lat, lon, all_hours[0] - 86400, all_hours[-1] + 86400)
     events_by_day = {e["day"]: e for e in events}
+    polar_days = {e["day"]: e["polar"] for e in events if e.get("polar")}
+
+    def polar_kind(h: int) -> str | None:
+        return polar_days.get(int(h // 86400))
 
     def solar_event_for(h: int) -> dict[str, Any] | None:
         """The solar day containing h: sunrise/sunset can fall in adjacent UTC days."""
         day = int(h // 86400)
         candidates = [events_by_day.get(d) for d in (day - 1, day, day + 1)]
-        available = [e for e in candidates if e]
+        available = [e for e in candidates if e and not e.get("polar")]
         if not available:
             return None
         past = [e for e in available if e["sunrise"] <= h]
@@ -163,6 +179,8 @@ def analyze(
 
     def night_index(h: int) -> float | None:
         """Hours from sunset: >=0 after sunset, negative before it, None without an event."""
+        if polar_kind(h):
+            return None
         ev = solar_event_for(h)
         if not ev:
             return None
@@ -173,6 +191,9 @@ def analyze(
         return None
 
     def phase(h: int) -> str:
+        kind = polar_kind(h)
+        if kind:
+            return kind
         # None means no event yet (pre-dawn) - still physically night;
         # negative indices fall between sunrise and sunset (daylight).
         idx = night_index(h)
@@ -241,6 +262,8 @@ def analyze(
     # 3. How many hours after sunset the rise starts.
     onsets: list[float] = []
     for ev in events:
+        if ev.get("polar") or ev["sunset"] is None:
+            continue
         sunset = ev["sunset"]
         pre = [indoor[h] for h in indoor if sunset - 3 * 3600 <= h < sunset]
         if len(pre) < 3:
@@ -285,6 +308,8 @@ def analyze(
     # 5. Outdoor cooling after sunset.
     cooling: list[float] = []
     for ev in events:
+        if ev.get("polar") or ev["sunset"] is None:
+            continue
         before = [w["temp"] for h, w in wx.items()
                   if ev["sunset"] - 3600 <= h < ev["sunset"] and w.get("temp") is not None]
         after = [w["temp"] for h, w in wx.items()

@@ -23,7 +23,10 @@ export default function NightAirLab({ outdoorPulse = 0 }) {
       setData(result)
       setError(null)
     } catch (err) {
-      if (id === requestId.current) setError(err.message || 'Could not load the analysis')
+      if (id === requestId.current) {
+        setError(err.message || 'Could not load the analysis')
+        setData(null) // never show a previous verdict as the current result
+      }
     } finally {
       if (id === requestId.current) setLoading(false)
     }

@@ -41,6 +41,7 @@ class DeployWorkflowTests(unittest.TestCase):
         self.assertIn("branch", self.staging["on"]["workflow_dispatch"]["inputs"])
         resolve = self.step(self.staging, "Resolve target branch and commit")
         self.assertIn("[ \"$branch\" = master ]", resolve["run"])
+        self.assertIn("No branch specified for staging deploy", resolve["run"])
         self.assertIn("exit 1", resolve["run"])
 
     def test_staging_validates_branch_before_any_api_lookup(self):

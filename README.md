@@ -147,7 +147,7 @@ manual dispatch with a branch input), repoints the staging application at that
 branch, pins the exact commit SHA, and triggers a deploy. Because GitHub reads
 the workflow from the pushed ref, this workflow must exist on every branch that
 should drive staging. `master` is explicitly excluded by both the trigger and a
-job-level guard, so production pushes and merges never move staging. The
+step-level guard, so production pushes and merges never move staging. The
 `concurrency` group cancels older queued or in-progress runs when a newer commit
 arrives.
 Keep production on its own application/database and staging on its own `/data`

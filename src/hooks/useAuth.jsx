@@ -145,6 +145,10 @@ export function AuthProvider({ children }) {
           error.body,
         )
       }
+      // 503 (failed revocation persistence) and 403 (rejected origin) mean
+      // the cookie is still live. Only an already-absent 401 may be treated as
+      // a successful sign-out; everything else must surface to the caller.
+      if (error.status !== 401) throw error
     }
     clearAppCache()
     setState({

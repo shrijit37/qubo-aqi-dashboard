@@ -188,11 +188,14 @@ export function LiveProvider({ children }) {
     return () => listeners.current.delete(listener)
   }, [])
 
-  // A 401 deactivates the cache so a sign-out cannot repopulate it. Signing
-  // back in must re-enable it, otherwise new readings never reach Storage and
-  // the freshness timer keeps claiming a connection that is actually live.
+  // A 401 deactivates the cache and can close the stream. Signing back in
+  // must re-enable writes *and* reopen /api/stream + /api/latest, otherwise
+  // the restored UI keeps showing data from a revoked session's transport.
   useEffect(() => {
-    setLiveReactivator(() => { active.current = true })
+    setLiveReactivator(() => {
+      active.current = true
+      setReconnectKey((value) => value + 1)
+    })
     return () => setLiveReactivator(null)
   }, [])
 

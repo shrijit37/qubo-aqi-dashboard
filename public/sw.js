@@ -58,7 +58,11 @@ function staleWhileRevalidate(request, event) {
 function navigationResponse(request, event) {
   const network = fetch(request)
     .then(async (response) => {
-      if (response.ok) await write('/', response)
+      // Only SPA routes share the cached shell; other public documents must
+      // never replace the offline fallback at '/'.
+      if (response.ok && (new URL(request.url).pathname === '/' || new URL(request.url).pathname === '/insights')) {
+        await write('/', response)
+      }
       return response
     })
     .catch(() => null)

@@ -44,7 +44,12 @@ async function request(url, options = {}) {
   if (response.status === 401) {
     // A failed login is not a session expiry: keep cached readings and let the
     // login screen show the inline error.
-    if (!url.startsWith('/api/auth/login')) notifyUnauthorized()
+    // A wrong password or throttled login is not a session expiry: keep cached
+    // readings and show the inline error instead of triggering a global 401.
+    if (!(
+      url.startsWith('/api/auth/login')
+      && ['invalid_credentials', 'rate_limited'].includes(body?.error)
+    )) notifyUnauthorized()
     throw new AuthError(body?.message || 'Sign in to continue.', response.status, body)
   }
   if (!response.ok) {

@@ -813,10 +813,17 @@ def note_login_failure(key: str, address: str | None = None) -> None:
     now = time.time()
     _prune_login_failures(now)
     for bucket in _throttle_keys(key, address):
-        # Bound the map without evicting a bucket that is currently active.
-        while len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS and bucket not in _LOGIN_FAILURES:
-            victim = min(_LOGIN_FAILURES, key=lambda k: max(_LOGIN_FAILURES[k]))
-            _LOGIN_FAILURES.pop(victim, None)
+        # Bound the map, but never evict an active lockout: a rotating attacker
+        # must not be able to clear a throttled account by filling the map.
+        if len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS and bucket not in _LOGIN_FAILURES:
+            expired = [
+                key for key, attempts in _LOGIN_FAILURES.items()
+                if not attempts or now - max(attempts) >= LOGIN_WINDOW_SECONDS
+            ]
+            if not expired:
+                LOG.warning("Login failure map is full; refusing to evict an active lockout")
+                return
+            _LOGIN_FAILURES.pop(min(expired, key=lambda k: max(_LOGIN_FAILURES[k])), None)
         _LOGIN_FAILURES.setdefault(bucket, []).append(now)
 
 
@@ -857,10 +864,11 @@ async def auth_middleware(request: web.Request, handler: Any) -> web.StreamRespo
         )
     # Browsers attach the session cookie automatically, so every cookie-authenticated
     # write needs an explicit same-origin check (SameSite alone is not enough).
-    # Basic-auth clients do not get cookies from the browser and keep working.
+    # Browsers cache Basic credentials and attach them automatically, so a
+    # Basic-authenticated write is just as CSRF-exposed as a cookie write.
+    # Scripted clients can send a normal same-origin Origin header too.
     if (
         request.method in {"POST", "PUT", "PATCH", "DELETE"}
-        and not session.get("basic")
         and not same_origin_request(request)
     ):
         return web.json_response(

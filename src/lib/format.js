@@ -121,7 +121,12 @@ export function heatColor(v) {
   const [a0, h0, s0, l0] = HEAT_STOPS[i]
   const [a1, h1, s1, l1] = HEAT_STOPS[i + 1]
   const t = Math.min(1, Math.max(0, (aqi - a0) / (a1 - a0)))
-  const h = Math.round(h0 + (h1 - h0) * t)
+  // Interpolate along the shortest hue arc: 5° → 320° must go via red, not
+  // back through green (which would make unhealthy cells look clean).
+  let delta = h1 - h0
+  if (delta > 180) delta -= 360
+  if (delta < -180) delta += 360
+  const h = (Math.round(h0 + delta * t) + 360) % 360
   const s = Math.round(s0 + (s1 - s0) * t)
   const l = Math.round(l0 + (l1 - l0) * t)
   return `hsl(${h} ${s}% ${l}%)`

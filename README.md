@@ -26,12 +26,15 @@ indoor-vs-outdoor insights.
   for local development. Signing out also advances a server-side revocation
   generation, so a copied cookie stops working immediately (every device is
   signed out, which is fine for this single-user app). Every cookie-authenticated
-  write (not just login/sign-out) requires an `Origin` whose host matches the
-  request host; the scheme is intentionally not compared because a TLS-terminating
-  proxy makes the browser's `https://` Origin look like plain HTTP to the app.
-  Basic-auth scripts are exempt because they never receive cookies. Login and
-  Basic failures share a per-address, per-account throttle map, so guesses for
-  one account cannot consume another account's bucket.
+  write (not just login/sign-out) requires an `Origin` whose host and scheme
+  match the request's public scheme. A TLS-terminating proxy is supported by
+  listing its CIDR in `AQI_TRUSTED_PROXIES` (with `X-Forwarded-Proto: https`) or
+  by setting `AQI_ALLOWED_ORIGINS` to the canonical public origin; otherwise a
+  plain-HTTP request rejects an `https://` Origin. Basic-authenticated writes
+  are checked the same way, since browsers cache Basic credentials and attach
+  them automatically. Login and Basic failures share a per-address, per-account
+  throttle map with an additional per-address bucket, so neither brute force
+  against one account nor password spraying across many usernames is unbounded.
 
 ## Frontend
 
@@ -169,6 +172,8 @@ image, so production needs only one container.
 | `AQI_SESSION_DAYS` | `30` | How long an installed PWA stays signed in |
 | `AQI_SESSION_SECRET` | generated | Cookie signing key; generated once and stored in the database when unset. Rotate it to revoke every session |
 | `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For`/`X-Forwarded-Proto` may be trusted (e.g. `172.18.0.0/16`). Private peers are **not** trusted implicitly; set this when behind a reverse proxy, especially when it terminates TLS |
+| `AQI_ALLOWED_ORIGINS` | — | Comma-separated canonical `scheme://host[:port]` origins accepted for cookie-authenticated writes when the public hostname differs from the internal `Host` header |
+| `AQI_COOKIE_INSECURE_LOCAL` | — | Set to `1` for plain-HTTP local development so the session cookie omits the `Secure` flag |
 | `APP_ENV` (build arg) | auto | `staging` when built from the `pwa-hardening` branch (`COOLIFY_BRANCH`/`GITHUB_REF_NAME`) or when explicitly set; otherwise `production`, so production never claims to be staging |
 | `APP_COMMIT` (build arg) | — | Git SHA shown in the footer. In Coolify, enable **Advanced → Build → Source commit availability** so `SOURCE_COMMIT` is present during the build; Vite also accepts `GITHUB_SHA`/`APP_COMMIT` or local git metadata |
 | `LOG_LEVEL` | `INFO` | Logging level |

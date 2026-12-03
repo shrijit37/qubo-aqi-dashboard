@@ -355,12 +355,20 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(mixed.status, 200)
 
-    async def test_basic_auth_writes_do_not_need_origin(self):
+    async def test_basic_auth_writes_also_require_same_origin(self):
+        auth = {"Authorization": encode_basic_auth("alice", "correct horse")}
         response = await self.client.post(
             "/api/location", json={"name": "script"},
-            headers={"Authorization": encode_basic_auth("alice", "correct horse")},
+            headers={**auth, "Origin": self.origin},
         )
         self.assertEqual(response.status, 200)
+        # Browsers cache Basic credentials, so a foreign Origin must be
+        # rejected just as it is for cookie-authenticated writes.
+        foreign = await self.client.post(
+            "/api/location", json={"name": "script"},
+            headers={**auth, "Origin": "https://evil.example"},
+        )
+        self.assertEqual(foreign.status, 403)
 
     async def test_spoofed_forwarded_for_cannot_evade_or_reset_bucket(self):
         with patch("app.LOGIN_MAX_FAILURES", 2), patch("app.asyncio.sleep", new=AsyncMock()):
@@ -502,11 +510,26 @@ class LoginFailureMapTests(unittest.TestCase):
             now = time.time()
             dashboard._LOGIN_FAILURES.clear()
             dashboard._LOGIN_FAILURES["active"] = [now]
-            dashboard._LOGIN_FAILURES["old"] = [now - 120]
+            dashboard._LOGIN_FAILURES["old"] = [now - dashboard.LOGIN_WINDOW_SECONDS - 60]
             try:
                 dashboard.note_login_failure("newcomer")
                 self.assertIn("active", dashboard._LOGIN_FAILURES)
                 self.assertNotIn("old", dashboard._LOGIN_FAILURES)
+                self.assertIn("newcomer", dashboard._LOGIN_FAILURES)
+            finally:
+                dashboard._LOGIN_FAILURES.clear()
+
+    def test_cap_refuses_to_evict_when_every_bucket_is_active(self):
+        with patch.object(dashboard, "LOGIN_MAX_KEYS", 2):
+            now = time.time()
+            dashboard._LOGIN_FAILURES.clear()
+            dashboard._LOGIN_FAILURES["a"] = [now]
+            dashboard._LOGIN_FAILURES["b"] = [now]
+            try:
+                dashboard.note_login_failure("c")
+                self.assertIn("a", dashboard._LOGIN_FAILURES)
+                self.assertIn("b", dashboard._LOGIN_FAILURES)
+                self.assertNotIn("c", dashboard._LOGIN_FAILURES)
             finally:
                 dashboard._LOGIN_FAILURES.clear()
 

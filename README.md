@@ -126,18 +126,33 @@ Re-score past data (dry run by default) with
 `python3 scripts/backfill_forecast.py --db test.sqlite3 --hours 48`; add
 `--write` to persist the historical predictions in `forecast_log`.
 
-## Staging deployment
+## Deployment
 
-`stage.aqi.shrijit.tech` is a Coolify application that tracks the latest commit
-pushed to **any branch except `master`**. `.github/workflows/staging.yml` runs on
-every such push (and on manual dispatch with a branch input), repoints the
-staging application at that branch and triggers a deploy. Because GitHub reads
+`master` drives production only; every other branch drives staging only. See
+`DEPLOY.md` for the full setup, workflow descriptions, required secrets, and a
+debugging checklist.
+
+### Production
+
+`.github/workflows/production.yml` runs on every push to `master` — including
+merges, which arrive as a push — and deploys the live application at that exact
+commit. Direct commits are covered by the same trigger. Staging is never
+touched by a `master` push.
+
+### Staging
+
+`stage.aqi.shrijit.tech` tracks the latest commit pushed to **any branch except
+`master`**. `.github/workflows/staging.yml` runs on every such push (and on
+manual dispatch with a branch input), repoints the staging application at that
+branch, pins the exact commit SHA, and triggers a deploy. Because GitHub reads
 the workflow from the pushed ref, this workflow must exist on every branch that
-should drive staging. `master` is explicitly excluded, so production pushes and
-merges never move staging. The `concurrency` group cancels an older run when a
-newer commit arrives. Keep production on its own application/database and
-staging on its own `/data` volume and credentials so staging experiments never
-write into production readings.
+should drive staging. `master` is explicitly excluded by both the trigger and a
+step-level guard, so production pushes and merges never move staging. The
+`concurrency` group cancels older queued or in-progress runs when a newer commit
+arrives.
+Keep production on its own application/database and staging on its own `/data`
+volume and credentials so staging experiments never write into production
+readings.
 
 The staging footer identifies the build from `APP_ENV`
 (`Staging build · <commit>`). **Set the build arg `APP_ENV=staging` on the
@@ -147,16 +162,29 @@ render as `Production build`. In Coolify enable **Advanced → Build → Source
 commit availability** so `SOURCE_COMMIT` reaches the build; otherwise pass
 `APP_COMMIT` as a build arg. Production builds say `Production build`.
 
-Configure the workflow with two repository secrets:
+Configure these **repository secrets** for staging:
 
 | Secret | Value |
 |---|---|
-| `COOLIFY_TOKEN` | Coolify API token with deploy access |
+| `COOLIFY_TOKEN` | Coolify API token with deploy access to the staging app |
 | `COOLIFY_APP_UUID` | UUID of the staging application in Coolify |
 
-The workflow can also be run manually from the Actions tab with an explicit
-branch (`master` is refused). Staging uses its own `/data` volume and database,
-so it never writes into the production readings.
+Production credentials belong to the protected `production` environment:
+define `COOLIFY_PROD_TOKEN` and `COOLIFY_PROD_APP_UUID` there. `production.yml`
+does not reference the staging secret names. Environment secrets take
+precedence over same-named repository secrets, so **delete any repository-level
+`COOLIFY_PROD_TOKEN` / `COOLIFY_PROD_APP_UUID`** — otherwise a missing
+environment secret could silently resolve to the repository copy. Restrict the
+environment to `master` with a deployment branch policy allowing only `master`.
+Required reviewers are optional: if you enable them, each `master` push waits
+for an approval before deploying. See `DEPLOY.md`.
+
+The deployment API base URL is pinned to a trusted HTTPS host in the workflows;
+it is not a configurable variable, so the deploy token is never sent to a host
+chosen outside code review. Both workflows can also be run manually from the
+Actions tab; staging requires an explicit branch and refuses `master`. Staging
+uses its own `/data` volume and database, so it never writes into the
+production readings. See `DEPLOY.md` for the trust model around shared secrets.
 
 ## Manual verification checklist
 

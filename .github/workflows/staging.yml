@@ -1,8 +1,9 @@
 name: Deploy staging
 
-# Staging follows the latest commit pushed to any non-master branch. GitHub
-# reads this file from the pushed ref, so every active branch needs this
-# workflow; master is excluded so a production push cannot move staging.
+# Staging follows the latest commit pushed to any branch except master. GitHub
+# reads this file from the pushed ref, so every branch that should drive staging
+# must carry this workflow. master is excluded so a production push or a merged
+# PR can never move staging.
 on:
   push:
     branches-ignore:
@@ -10,72 +11,121 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: Branch to put on staging (master is refused)
+        description: Branch whose HEAD should be put on staging (master is refused)
         required: true
         type: string
-        default: shadow-forecast
 
 concurrency:
-  group: aqi-staging
+  # A branch deletion must not cancel an in-progress deploy from a real push.
+  group: ${{ github.event.deleted && format('aqi-staging-noop-{0}', github.run_id) || 'aqi-staging' }}
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: read   # required for the branch-HEAD lookup in the dispatch path
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Resolve target branch
+      - name: Resolve target branch and commit
         id: target
         env:
           EVENT: ${{ github.event_name }}
+          DELETED: ${{ github.event.deleted }}
           PUSHED_BRANCH: ${{ github.ref_name }}
           DISPATCH_BRANCH: ${{ inputs.branch }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if [ "$EVENT" = "push" ] && [ "${DELETED:-}" = "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Branch deleted; skipping staging deploy."
+            exit 0
+          fi
+
           branch="$PUSHED_BRANCH"
+          sha="$GITHUB_SHA"
+
           if [ "$EVENT" = "workflow_dispatch" ]; then
             branch="$DISPATCH_BRANCH"
           fi
-          if [ -z "$branch" ] || [ "$branch" = master ]; then
+
+          # Validate before any API call so bad input fails with an explicit
+          # message instead of a generic 404 from the branch lookup.
+          if [ -z "$branch" ]; then
+            echo "::error::No branch specified for staging deploy."
+            exit 1
+          fi
+          if [ "$branch" = master ]; then
             echo "::error::Refusing to deploy master to staging."
             exit 1
           fi
-          if ! printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
+          # Allow the characters Git permits in ref names, while rejecting
+          # the patterns git check-ref-format forbids (dotdot, //, edge /).
+          if ! printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9._/+@#%=-]+$'; then
             echo "::error::Invalid branch name: $branch"
             exit 1
           fi
-          echo "name=$branch" >> "$GITHUB_OUTPUT"
+          case "$branch" in
+            *..*|*//*|/*|*/|*.lock) echo "::error::Invalid branch name: $branch"; exit 1 ;;
+          esac
 
-      - name: Point Coolify staging at the pushed branch
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            # A dispatch runs at the ref the workflow was started from, so
+            # GITHUB_SHA is not the requested branch's head. Look it up.
+            encoded="$(jq -rn --arg b "$branch" '$b | @uri')"
+            if ! sha="$(curl -fsS \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPOSITORY}/branches/${encoded}" \
+              | jq -r '.commit.sha')"; then
+              echo "::error::Could not resolve the HEAD of branch: $branch"
+              exit 1
+            fi
+          fi
+
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::Could not resolve a commit SHA for branch: $branch"
+            exit 1
+          fi
+
+          echo "name=$branch" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Point Coolify staging at the pushed commit
+        if: steps.target.outputs.skip != 'true'
         env:
           STAGING_BRANCH: ${{ steps.target.outputs.name }}
+          STAGING_SHA: ${{ steps.target.outputs.sha }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
-          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
+          COOLIFY_BASE_URL: https://coolify.shrijit.tech
         run: |
           set -euo pipefail
           if [ -z "${COOLIFY_TOKEN:-}" ] || [ -z "${COOLIFY_APP_UUID:-}" ]; then
             echo "::error::COOLIFY_TOKEN and COOLIFY_APP_UUID repository secrets are required."
             exit 1
           fi
-          payload="$(jq -n --arg branch "${STAGING_BRANCH}" '{git_branch: $branch}')"
+          payload="$(jq -n --arg branch "$STAGING_BRANCH" --arg sha "$STAGING_SHA" \
+            '{git_branch: $branch, git_commit_sha: $sha}')"
           curl -fsS -X PATCH \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
             -H "Content-Type: application/json" \
-            --data "${payload}" \
+            --data "$payload" \
             "${COOLIFY_BASE_URL}/api/v1/applications/${COOLIFY_APP_UUID}" >/dev/null
 
       - name: Trigger staging deploy
+        if: steps.target.outputs.skip != 'true'
         env:
           STAGING_BRANCH: ${{ steps.target.outputs.name }}
+          STAGING_SHA: ${{ steps.target.outputs.sha }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
-          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
+          COOLIFY_BASE_URL: https://coolify.shrijit.tech
         run: |
           set -euo pipefail
           curl -fsS -X POST \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
-            "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true"
-          echo "::notice::Staging deploy queued from ${STAGING_BRANCH} (${GITHUB_SHA})."
+            "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true" >/dev/null
+          echo "::notice::Staging deploy queued from ${STAGING_BRANCH} (${STAGING_SHA})."

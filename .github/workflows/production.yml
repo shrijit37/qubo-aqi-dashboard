@@ -1,0 +1,94 @@
+name: Deploy production
+
+# master pushes — both direct commits and merged pull requests — deploy the
+# live application only. Staging is a separate Coolify app and is never touched
+# by this workflow.
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: aqi-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # Production credentials belong to a protected environment, not to the
+    # repository-wide secret set that every branch's workflow can read.
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse non-master refs
+        if: github.ref != 'refs/heads/master'
+        run: |
+          echo "::error::Production deploy only runs from master."
+          exit 1
+
+      - name: Resolve production commit
+        id: target
+        env:
+          PRODUCTION_BRANCH: master
+          EVENT: ${{ github.event_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha="$GITHUB_SHA"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            # A dispatch runs at the ref where it started; resolve master's
+            # actual HEAD rather than assuming GITHUB_SHA is master's tip.
+            if ! sha="$(curl -fsS \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPOSITORY}/branches/master" \
+              | jq -r '.commit.sha')"; then
+              echo "::error::Could not resolve the HEAD of master."
+              exit 1
+            fi
+          fi
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::Could not resolve the master commit SHA."
+            exit 1
+          fi
+          echo "branch=$PRODUCTION_BRANCH" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Point Coolify production at the master commit
+        env:
+          PRODUCTION_BRANCH: ${{ steps.target.outputs.branch }}
+          PRODUCTION_SHA: ${{ steps.target.outputs.sha }}
+          COOLIFY_PROD_TOKEN: ${{ secrets.COOLIFY_PROD_TOKEN }}
+          COOLIFY_PROD_APP_UUID: ${{ secrets.COOLIFY_PROD_APP_UUID }}
+          COOLIFY_BASE_URL: https://coolify.shrijit.tech
+        run: |
+          set -euo pipefail
+          if [ -z "${COOLIFY_PROD_TOKEN:-}" ] || [ -z "${COOLIFY_PROD_APP_UUID:-}" ]; then
+            echo "::error::COOLIFY_PROD_TOKEN and COOLIFY_PROD_APP_UUID production environment secrets are required."
+            exit 1
+          fi
+          payload="$(jq -n --arg branch "$PRODUCTION_BRANCH" --arg sha "$PRODUCTION_SHA" \
+            '{git_branch: $branch, git_commit_sha: $sha}')"
+          curl -fsS -X PATCH \
+            -H "Authorization: Bearer ${COOLIFY_PROD_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$payload" \
+            "${COOLIFY_BASE_URL}/api/v1/applications/${COOLIFY_PROD_APP_UUID}" >/dev/null
+
+      - name: Trigger production deploy
+        env:
+          PRODUCTION_BRANCH: ${{ steps.target.outputs.branch }}
+          PRODUCTION_SHA: ${{ steps.target.outputs.sha }}
+          COOLIFY_PROD_TOKEN: ${{ secrets.COOLIFY_PROD_TOKEN }}
+          COOLIFY_PROD_APP_UUID: ${{ secrets.COOLIFY_PROD_APP_UUID }}
+          COOLIFY_BASE_URL: https://coolify.shrijit.tech
+        run: |
+          set -euo pipefail
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${COOLIFY_PROD_TOKEN}" \
+            "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_PROD_APP_UUID}&force=true" >/dev/null
+          echo "::notice::Production deploy queued from ${PRODUCTION_BRANCH} (${PRODUCTION_SHA})."

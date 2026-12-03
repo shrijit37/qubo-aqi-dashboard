@@ -66,12 +66,14 @@ export function LiveProvider({ children }) {
       const nextSummary = data.summary_24h || source.summary_24h
       const nextPlace = data.location || source.location
       const nextOutdoor = data.outdoor_current || source.outdoor_current
-      const nextForecast = data.forecast || source.forecast
+      // An explicit null (location change, unavailable snapshot) must clear
+      // the cached forecast, not fall through to the previous value.
+      const nextForecast = 'forecast' in data ? data.forecast : source.forecast
       if (nextLatest) { setLatest(nextLatest); patch.latest = nextLatest }
       if (nextSummary) { setSummary(nextSummary); patch.summary = nextSummary }
       if (nextPlace) { setLocation(nextPlace); patch.location = nextPlace }
       if (nextOutdoor) { setOutdoorCurrent(nextOutdoor); patch.outdoorCurrent = nextOutdoor }
-      if (nextForecast) { setForecast(nextForecast); patch.forecast = nextForecast }
+      if (nextForecast !== undefined) { setForecast(nextForecast); patch.forecast = nextForecast }
     }
 
     // Only a real reading event (or the initial /api/latest fetch) is a new

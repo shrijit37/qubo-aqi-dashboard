@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { forecastMessage } from '../src/lib/forecast.js'
+import { forecastMessage, selectForecast } from '../src/lib/forecast.js'
 
 const base = {
   available: true,
@@ -37,6 +37,20 @@ test('15-min copy uses the 15-min count, not the total comparison count', () => 
   const message = forecastMessage(base, { comparisons: 120, count_15m: 10, mae_15m: 4.2 })
   assert.match(message.detail, /\(10 live comparisons\)/)
   assert.doesNotMatch(message.detail, /120 live comparisons/)
+})
+
+test('explicit null clears the card instead of reviving a REST forecast', () => {
+  const old = { ...base, at_minute: 100 }
+  assert.equal(selectForecast(null, old), null)
+})
+
+test('the newest usable forecast wins, including the REST fallback', () => {
+  const old = { ...base, at_minute: 100 }
+  const fresh = { ...base, at_minute: 200 }
+  assert.equal(selectForecast(fresh, old), fresh)
+  assert.equal(selectForecast(undefined, old), old)
+  const unavailable = { ...base, available: false, at_minute: 300 }
+  assert.equal(selectForecast(unavailable, old), old)
 })
 
 test('no crossing falls back to a non-committal headline', () => {

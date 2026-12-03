@@ -11,6 +11,15 @@ const BAND_LABELS = {
 
 const bandLabel = (band) => BAND_LABELS[band] || band || 'a lower band'
 
+/** Pick the forecast to display: newest usable one, or null after invalidation. */
+export function selectForecast(sse, rest) {
+  if (sse === null) return null
+  const sseUsable = !!sse?.available
+  return rest?.available && (!sseUsable || (rest.at_minute ?? 0) > (sse.at_minute ?? 0))
+    ? rest
+    : sse
+}
+
 /**
  * Turn the shadow forecast into honest copy. "Could" matters: this is a
  * damped 30-minute trend, not a promise about the next hour.

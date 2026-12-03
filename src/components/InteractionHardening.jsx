@@ -11,8 +11,18 @@ const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditabl
  */
 export default function InteractionHardening() {
   useEffect(() => {
+    // Track the keyboard menu keys explicitly: some mobile browsers also
+    // report long-press contextmenu with detail === 0, which must stay blocked.
+    let keyboardMenu = false
+    const onKeyDown = (event) => {
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) keyboardMenu = true
+    }
+    const onKeyUp = () => { keyboardMenu = false }
     const onContextMenu = (event) => {
-      if (event.detail === 0) return
+      if (keyboardMenu) {
+        keyboardMenu = false
+        return
+      }
       if (event.target instanceof Element && event.target.closest(EDITABLE)) return
       event.preventDefault()
     }
@@ -22,9 +32,13 @@ export default function InteractionHardening() {
       if (event.target instanceof Element && event.target.closest(EDITABLE)) return
       event.preventDefault()
     }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('keyup', onKeyUp)
     document.addEventListener('contextmenu', onContextMenu)
     document.addEventListener('dragstart', onDragStart)
     return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('keyup', onKeyUp)
       document.removeEventListener('contextmenu', onContextMenu)
       document.removeEventListener('dragstart', onDragStart)
     }

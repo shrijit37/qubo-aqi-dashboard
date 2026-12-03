@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getForecast } from '../lib/api'
 import { ageLabel } from '../lib/format'
-import { forecastMessage } from '../lib/forecast'
+import { forecastMessage, selectForecast } from '../lib/forecast'
 import { useLive } from '../hooks/useLive'
 import { useNow } from '../hooks/useNow'
 
@@ -20,7 +20,10 @@ export default function ForecastCard() {
         .then((data) => {
           if (!active) return
           setAccuracy(data?.accuracy || null)
+          // An explicit null current means the server has invalidated the
+          // forecast (for example after a location change).
           if (data?.current) setRestForecast(data.current)
+          else if (data && 'current' in data) setRestForecast(null)
         })
         .catch(() => { /* offline: keep the last known scores and forecast */ })
     }
@@ -29,14 +32,18 @@ export default function ForecastCard() {
     return () => { active = false; controller.abort(); clearInterval(timer) }
   }, [])
 
+  // A location change publishes an explicit null forecast. Drop any cached
+  // REST fallback so the previous place's trend cannot reappear while live.
+  const hadForecast = useRef(false)
+  useEffect(() => {
+    if (forecast !== null) hadForecast.current = true
+    else if (hadForecast.current) setRestForecast(null)
+  }, [forecast])
+
   // SSE normally supplies the newest forecast. REST is the fallback when the
   // stream is down or its forecast is unavailable; a newer *unavailable* SSE
   // result must not hide an older, usable REST result.
-  const sseUsable = !!forecast?.available
-  const shown = restForecast?.available
-    && (!sseUsable || (restForecast.at_minute ?? 0) > (forecast.at_minute ?? 0))
-    ? restForecast
-    : forecast
+  const shown = selectForecast(forecast, restForecast)
   const message = forecastMessage(shown, accuracy)
   // A forecast restored from SQLite on restart is not necessarily current,
   // even when the SSE socket says live: the next reading may not have arrived.

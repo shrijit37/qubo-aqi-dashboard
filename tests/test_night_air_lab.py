@@ -47,7 +47,9 @@ class AnalyzeTests(unittest.TestCase):
     def test_empty_inputs(self):
         result = night_air.analyze([], [], [], None, 48)
         self.assertFalse(result["available"])
-        self.assertIn("reason", result)
+        self.assertEqual(result["reason"], "Set a location first")
+        result = night_air.analyze([], [], [], LOC, 48)
+        self.assertEqual(result["reason"], "No readings yet")
 
     def test_all_null_pm25(self):
         result = night_air.analyze(
@@ -77,7 +79,7 @@ class AnalyzeTests(unittest.TestCase):
         """Sunrise/sunset outside their UTC day must not be mislabelled."""
         east = {"name": "East", "latitude": -33.9, "longitude": 151.2}
         readings, outdoor = [], []
-        for day in (DAY - 1, DAY, DAY + 1):
+        for day in (DAY - 2, DAY - 1, DAY, DAY + 1):
             for i in range(24):
                 h = day * 86400 + i * 3600
                 readings.append({"minute": h, "pm25": 20.0})
@@ -89,6 +91,29 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(by_hour.get(_hour_ts(e["sunset"] + 3600)), "night")
         self.assertEqual(by_hour.get(_hour_ts((e["sunrise"] + e["sunset"]) // 2)), "day")
         self.assertEqual(by_hour.get(_hour_ts(e["sunrise"] - 3600)), "night")
+        # First hour in the series precedes even the next sunrise: it is
+        # daylight in Sydney (11:00 AEDT) and must not be called night.
+        self.assertEqual(by_hour.get((DAY - 2) * 86400), "day")
+
+    def test_weather_hours_extend_event_range(self):
+        """A sunset present only in weather data still drives the cooling check."""
+        readings, outdoor, weather = [], [], []
+        for day in (DAY - 1, DAY):
+            ev = night_air.sun_event(LOC["latitude"], LOC["longitude"], day)
+            for i in range(24):
+                h = day * 86400 + i * 3600
+                weather.append({
+                    "hour": h,
+                    "temp": 22.0 if h < ev["sunset"] else 11.0,
+                    "rh": 60, "pressure": 1010, "wind_speed": 3, "wind_dir": 300,
+                })
+                if day == DAY:
+                    readings.append({"minute": h, "pm25": 50.0})
+                    outdoor.append({"hour": h, "pm25": 100.0})
+        result = night_air.analyze(readings, outdoor, weather, LOC, 48)
+        self.assertTrue(result["available"])
+        self.assertIsNotNone(result["metrics"]["outdoor_cooling_c"])
+        self.assertGreater(result["metrics"]["outdoor_cooling_c"], 0)
 
     def test_analysis_shape_and_lag(self):
         readings, outdoor, weather = self.build()

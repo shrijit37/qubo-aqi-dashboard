@@ -41,6 +41,20 @@ export default function LineChart({
     })),
   })), [series, t0, span, iw, yMax, yMinRight, yMaxRight, ih])
 
+  // Keep every marker line, but only label those far enough apart to read.
+  const visibleMarkers = useMemo(() => {
+    const minGap = (54 / iw) * span // ~54 viewBox units for the "SUNSET" text
+    let lastLabelX = -Infinity
+    return markers
+      .filter((m) => m.t >= t0 && m.t <= t1)
+      .map((m) => {
+        const x = L + ((m.t - t0) / span) * iw
+        const showLabel = x - lastLabelX >= minGap
+        if (showLabel) lastLabelX = x
+        return { ...m, x, showLabel }
+      })
+  }, [markers, t0, span, iw])
+
   const handleMove = (event) => {
     const rect = event.currentTarget.getBoundingClientRect()
     const px = ((event.clientX - rect.left) / rect.width) * W
@@ -105,15 +119,14 @@ export default function LineChart({
           )
         })}
 
-        {markers.filter((m) => m.t >= t0 && m.t <= t1).map((m) => {
-          const x = L + ((m.t - t0) / span) * iw
-          return (
-            <g key={`${m.label}-${m.t}`}>
-              <line x1={x} y1={T} x2={x} y2={T + ih} stroke="#fbbf24" strokeWidth="1.2" strokeDasharray="3 4" opacity=".7" />
-              <text className="axis marker-label" x={x + 4} y={T + 11} fill="#fbbf24">{m.label}</text>
-            </g>
-          )
-        })}
+        {visibleMarkers.map((m) => (
+          <g key={`${m.label}-${m.t}`}>
+            <line x1={m.x} y1={T} x2={m.x} y2={T + ih} stroke="#fbbf24" strokeWidth="1.2" strokeDasharray="3 4" opacity=".7" />
+            {m.showLabel && (
+              <text className="axis marker-label" x={m.x + 4} y={T + 11} fill="#fbbf24">{m.label}</text>
+            )}
+          </g>
+        ))}
 
         {xTicks.map((t, i) => (
           <text

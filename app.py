@@ -599,12 +599,15 @@ async def fetch_outdoor(hub: Hub, session: web.ClientSession, loc: dict[str, Any
         hub.status["outdoor_last_fetch"] = utc_iso()
         LOG.info("Outdoor data refreshed for %s", loc.get("name"))
         await fetch_weather(hub, session, loc)
-        hub.publish({"type": "outdoor", "status": hub.snapshot()})
         return True
     except Exception as exc:  # noqa: BLE001
         hub.status["outdoor_error"] = str(exc)
         LOG.warning("Open-Meteo fetch failed: %s", exc)
         return False
+    finally:
+        # Weather may have succeeded or failed independently of the outdoor
+        # request; publish once either way so no status change is left unseen.
+        hub.publish({"type": "outdoor", "status": hub.snapshot()})
 
 
 async def fetch_weather(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> bool:
@@ -1040,6 +1043,8 @@ async def handle_history(request: web.Request) -> web.Response:
     try:
         hours = min(max(float(request.query.get("hours", "24")), 0.02), 720)
         limit = min(max(int(request.query.get("limit", "10000")), 1), 10000)
+        if not 0.02 <= hours <= 720:  # NaN passes min/max but breaks history()
+            raise web.HTTPBadRequest(reason="Invalid hours or limit")
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(reason="Invalid hours or limit")
     rows = hub.store.history(hours, limit)
@@ -1050,6 +1055,8 @@ async def handle_outdoor(request: web.Request) -> web.Response:
     hub: Hub = request.app["hub"]
     try:
         hours = min(max(float(request.query.get("hours", "24")), 0.5), 168)
+        if not 0.5 <= hours <= 168:  # NaN passes min/max but breaks history()
+            raise web.HTTPBadRequest(reason="Invalid hours")
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(reason="Invalid hours")
     return web.json_response({
@@ -1082,6 +1089,8 @@ async def handle_hypothesis(request: web.Request) -> web.Response:
     hub: Hub = request.app["hub"]
     try:
         hours = min(max(float(request.query.get("hours", "48")), 6), 168)
+        if not 6 <= hours <= 168:  # rejects NaN, which slips past min/max
+            raise web.HTTPBadRequest(reason="Invalid hours")
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(reason="Invalid hours")
     return web.json_response(night_air.analyze(

@@ -115,8 +115,11 @@ def analyze(
             "AQI shown elsewhere is an instantaneous EPA conversion, not an official 24-hour average.",
         ],
     }
-    if not location or not readings:
-        result["reason"] = "No location or no readings yet" if not readings else "Set a location first"
+    if not location:
+        result["reason"] = "Set a location first"
+        return result
+    if not readings:
+        result["reason"] = "No readings yet"
         return result
 
     try:
@@ -139,9 +142,12 @@ def analyze(
     out_pm = {_hour(r["hour"]): r.get("pm25") for r in outdoor if r.get("pm25") is not None}
     wx = {_hour(r["hour"]): r for r in weather}
 
-    first_hour = min(min(indoor), min(out_pm)) if out_pm else min(indoor)
-    last_hour = max(max(indoor), max(out_pm)) if out_pm else max(indoor)
-    events = sun_events(lat, lon, first_hour, last_hour)
+    # Include weather hours: a sunset that only exists in the weather
+    # history is still needed by the outdoor-cooling check.
+    all_hours = sorted(set(indoor) | set(out_pm) | set(wx))
+    # One extra day at each end guarantees every hour has a previous sunrise
+    # to anchor to, including the first pre-dawn hours of the series.
+    events = sun_events(lat, lon, all_hours[0] - 86400, all_hours[-1] + 86400)
     events_by_day = {e["day"]: e for e in events}
 
     def solar_event_for(h: int) -> dict[str, Any] | None:
@@ -151,11 +157,9 @@ def analyze(
         available = [e for e in candidates if e]
         if not available:
             return None
-        return max(
-            (e for e in available if e["sunrise"] <= h),
-            key=lambda e: e["sunrise"],
-            default=min(available, key=lambda e: abs(e["sunrise"] - h)),
-        )
+        past = [e for e in available if e["sunrise"] <= h]
+        return (max(past, key=lambda e: e["sunrise"]) if past
+                else max(available, key=lambda e: e["sunrise"]))
 
     def night_index(h: int) -> float | None:
         """Hours from sunset: >=0 after sunset, negative before it, None without an event."""
@@ -169,10 +173,11 @@ def analyze(
         return None
 
     def phase(h: int) -> str:
+        # None means no event yet (pre-dawn) - still physically night;
+        # negative indices fall between sunrise and sunset (daylight).
         idx = night_index(h)
-        return "night" if idx is not None and idx >= 0 else "day"
+        return "night" if idx is None or idx >= 0 else "day"
 
-    all_hours = sorted(set(indoor) | set(out_pm) | set(wx))
     series = []
     for h in all_hours:
         w = wx.get(h, {})

@@ -26,10 +26,15 @@ indoor-vs-outdoor insights.
   for local development. Signing out also advances a server-side revocation
   generation, so a copied cookie stops working immediately (every device is
   signed out, which is fine for this single-user app). Every cookie-authenticated
-  write (not just login/sign-out) requires an exact same-origin `Origin`;
-  Basic-auth scripts are exempt because they never receive cookies. Login and
-  Basic failures share a per-address, per-account throttle map, so guesses for
-  one account cannot consume another account's bucket.
+  write (not just login/sign-out) requires an `Origin` whose host and scheme
+  match the request's public scheme. A TLS-terminating proxy is supported by
+  listing its CIDR in `AQI_TRUSTED_PROXIES` (with `X-Forwarded-Proto: https`) or
+  by setting `AQI_ALLOWED_ORIGINS` to the canonical public origin; otherwise a
+  plain-HTTP request rejects an `https://` Origin. Basic-authenticated writes
+  are checked the same way, since browsers cache Basic credentials and attach
+  them automatically. Login and Basic failures share a per-address, per-account
+  throttle map with an additional per-address bucket, so neither brute force
+  against one account nor password spraying across many usernames is unbounded.
 
 ## Frontend
 
@@ -133,8 +138,11 @@ newer commit arrives. Keep production on its own application/database and
 staging on its own `/data` volume and credentials so staging experiments never
 write into production readings.
 
-The staging footer identifies the build automatically from the tracked branch
-(`Staging build · <commit>`). In Coolify enable **Advanced → Build → Source
+The staging footer identifies the build from `APP_ENV`
+(`Staging build · <commit>`). **Set the build arg `APP_ENV=staging` on the
+staging application**: build-time branch auto-detection only recognizes
+`pwa-hardening`, so builds from other non-`master` branches would otherwise
+render as `Production build`. In Coolify enable **Advanced → Build → Source
 commit availability** so `SOURCE_COMMIT` reaches the build; otherwise pass
 `APP_COMMIT` as a build arg. Production builds say `Production build`.
 
@@ -206,7 +214,11 @@ image, so production needs only one container.
 | `AQI_AUTH_DISABLED` | — | Set to `1` only for local development without credentials |
 | `AQI_SESSION_DAYS` | `30` | How long an installed PWA stays signed in |
 | `AQI_SESSION_SECRET` | generated | Cookie signing key; generated once and stored in the database when unset. Rotate it to revoke every session |
-| `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For`/`X-Forwarded-Proto` may be trusted (e.g. `172.18.0.0/16`). Private peers are **not** trusted implicitly; set this when behind a reverse proxy, especially when it terminates TLS |
+| `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For`/`X-Forwarded-Proto` may be trusted. List **every** proxy hop in front of the app (e.g. `172.18.0.0/16,10.0.0.0/8` when an internal proxy sits behind the edge); a hop that is not listed becomes the rate-limit key for all clients behind it. Private peers are **not** trusted implicitly; set this when behind a reverse proxy, especially when it terminates TLS |
+| `AQI_ALLOWED_ORIGINS` | — | Comma-separated canonical `scheme://host[:port]` origins accepted for cookie-authenticated writes when the public hostname differs from the internal `Host` header |
+| `AQI_COOKIE_INSECURE_LOCAL` | — | Set to `1` for plain-HTTP local development so the session cookie omits the `Secure` flag |
+| `APP_ENV` (build arg) | auto | Set to `staging` in the staging app's build configuration. Auto-detection only covers the `pwa-hardening` branch (`COOLIFY_BRANCH`/`GITHUB_REF_NAME`); every other branch defaults to `production` unless this is set explicitly |
+| `APP_COMMIT` (build arg) | — | Git SHA shown in the footer. In Coolify, enable **Advanced → Build → Source commit availability** so `SOURCE_COMMIT` is present during the build; Vite also accepts `GITHUB_SHA`/`APP_COMMIT` or local git metadata |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 Sign-out also closes any already-open `/api/stream` connection: the stream

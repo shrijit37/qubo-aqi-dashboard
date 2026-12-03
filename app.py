@@ -1161,10 +1161,16 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
             status=401,
             headers={"Cache-Control": "no-store"},
         )
+    session = current_session(request)
+    if session and session.get("basic"):
+        return web.json_response(
+            {"error": "basic_auth_cached", "message": "Saved browser sign-in details must be removed to sign out."},
+            status=409,
+            headers={"Cache-Control": "no-store"},
+        )
     # Advance the revocation generation so the signed token is useless even if
-    # it was copied before the browser dropped the cookie. Persist *first*:
-    # reporting success with only an in-memory generation would make the copied
-    # cookie valid again after a restart.
+    # it was copied before the browser dropped the cookie. The increment is
+    # atomic so two concurrent sign-outs cannot roll each other back.
     hub = request.app.get("hub")
     store = getattr(hub, "store", None) if hub is not None else None
     if store is None:
@@ -1174,9 +1180,6 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
             headers={"Cache-Control": "no-store"},
         )
     try:
-        # Read and write inside one BEGIN IMMEDIATE transaction: two concurrent
-        # sign-outs must not both compute the same +1 and leave the older cookie
-        # valid. The committed value is the only one we may report as current.
         version = store.increment_setting_int("session_version", 1)
     except Exception:  # noqa: BLE001 - never claim success on a failed revocation
         LOG.warning("Could not persist session revocation", exc_info=True)
@@ -1273,7 +1276,9 @@ async def handle_history(request: web.Request) -> web.Response:
     hub: Hub = request.app["hub"]
     try:
         hours = min(max(float(request.query.get("hours", "24")), 0.02), 720)
-        limit = min(max(int(request.query.get("limit", "10000")), 1), 10000)
+        # 168 hours of one-minute readings is ~10,080 rows; allow a small
+        # margin so a 7-day fetch is not silently truncated at the newest end.
+        limit = min(max(int(request.query.get("limit", "10100")), 1), 10100)
         if not 0.02 <= hours <= 720:  # NaN passes min/max but breaks history()
             raise web.HTTPBadRequest(reason="Invalid hours or limit")
     except (TypeError, ValueError):

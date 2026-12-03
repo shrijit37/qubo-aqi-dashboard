@@ -44,7 +44,12 @@ async function request(url, options = {}) {
   if (response.status === 401) {
     // A failed login is not a session expiry: keep cached readings and let the
     // login screen show the inline error.
-    if (!url.startsWith('/api/auth/login')) notifyUnauthorized()
+    // A wrong password or throttled login is not a session expiry: keep cached
+    // readings and show the inline error instead of triggering a global 401.
+    if (!(
+      url.startsWith('/api/auth/login')
+      && ['invalid_credentials', 'rate_limited'].includes(body?.error)
+    )) notifyUnauthorized()
     throw new AuthError(body?.message || 'Sign in to continue.', response.status, body)
   }
   if (!response.ok) {
@@ -59,7 +64,9 @@ async function request(url, options = {}) {
 
 export const getLatest = (signal) => request('/api/latest', { signal })
 export const getHistory = (hours) => request(`/api/history?hours=${hours}`)
-export const getHistoryFull = () => request('/api/history?hours=168&limit=10000')
+// 168 hours of one-minute readings is 10,080 rows; request a small margin so
+// the cached 7-day heat map is not truncated at the newest end.
+export const getHistoryFull = () => request('/api/history?hours=168&limit=10100')
 export const getOutdoor = (hours = 168) => request(`/api/outdoor?hours=${hours}`)
 export const getInsights = () => request('/api/insights')
 export const getForecast = (signal) => request('/api/forecast', { signal })

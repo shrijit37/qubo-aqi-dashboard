@@ -629,7 +629,9 @@ def request_is_https(request: web.Request) -> bool:
     # the same explicitly configured proxy allowlist.
     if not trusted_peer(request):
         return False
-    forwarded = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
+    # Take the rightmost hop: that is the value appended by the trusted edge
+    # proxy. A client-supplied leftmost value could otherwise claim https.
+    forwarded = request.headers.get("X-Forwarded-Proto", "").split(",")[-1].strip().lower()
     return forwarded == "https"
 
 

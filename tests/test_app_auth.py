@@ -585,6 +585,17 @@ class ForwardedProtoTests(unittest.TestCase):
                 self.Request("172.18.0.1", "https")
             ))
 
+    def test_trusts_only_rightmost_forwarded_proto(self):
+        with patch.object(dashboard, "TRUSTED_PROXIES", (ipaddress.ip_network("172.18.0.0/16"),)):
+            # A client-supplied leftmost value cannot claim https; only the
+            # hop appended by the trusted edge (rightmost) is honoured.
+            self.assertFalse(dashboard.request_is_https(
+                self.Request("172.18.0.1", "https, http")
+            ))
+            self.assertTrue(dashboard.request_is_https(
+                self.Request("172.18.0.1", "http, https")
+            ))
+
     def test_direct_tls_is_always_https(self):
         self.assertTrue(dashboard.request_is_https(
             self.Request("8.8.8.8", "http", secure=True)

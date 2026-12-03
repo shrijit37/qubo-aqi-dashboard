@@ -880,9 +880,26 @@ async def auth_middleware(request: web.Request, handler: Any) -> web.StreamRespo
     if not auth_enabled():
         return await handler(request)
     path = request.path
-    protected = path.startswith("/api/") or path == "/healthz"
-    if not protected or path.startswith("/api/auth/"):
+    if path.startswith("/api/auth/"):
         return await handler(request)
+    # Public surface is an explicit allowlist: the SPA shell and its hashed
+    # assets. Any other path (including future files placed in dist/) requires
+    # a session rather than being public by default.
+    public_shell = path in {
+        "/", "/insights", "/index.html", "/offline.html",
+        "/manifest.webmanifest", "/sw.js", "/favicon.svg",
+        "/icon-192.png", "/icon-512.png",
+        "/icon-maskable.svg", "/icon-maskable-512.png",
+    } or path.startswith("/assets/")
+    if public_shell:
+        return await handler(request)
+    protected = path.startswith("/api/") or path == "/healthz"
+    if not protected:
+        return web.json_response(
+            {"error": "auth_required", "message": "Sign in to continue."},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
     session = current_session(request)
     if not session:
         return web.json_response(
@@ -1034,11 +1051,12 @@ async def add_security_headers(request: web.Request, response: web.StreamRespons
     headers.setdefault(
         "Permissions-Policy", "geolocation=(self), camera=(), microphone=()"
     )
-    # The public site is HTTPS even when a TLS-terminating proxy forwards plain
-    # HTTP internally, so advertise HSTS on every response, not just direct TLS.
-    headers.setdefault(
-        "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
-    )
+    # Direct TLS or a trusted TLS-terminating proxy means the browser is on
+    # HTTPS. Plain-HTTP local/dev responses must not force clients to HTTPS.
+    if request_is_https(request):
+        headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
 
     path = request.path
     if path.startswith("/api/") and path != "/api/stream":

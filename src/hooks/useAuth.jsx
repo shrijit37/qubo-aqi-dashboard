@@ -40,7 +40,7 @@ export function AuthProvider({ children }) {
     writeCache(AUTH_CACHE_KEY, next)
   }, [])
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (forceSignedOut = false) => {
     try {
       const data = await getAuthStatus()
       // An authoritative "not signed in" (expired or revoked session) must not
@@ -67,8 +67,22 @@ export function AuthProvider({ children }) {
         })
         return
       }
-      // A network failure must never sign the user out. Keep the last known
-      // authenticated state and let the offline banner explain what happened.
+      // A network failure must never sign the user out on an ordinary
+      // bootstrap check. When a real 401 triggered this refresh, however, the
+      // server already rejected the session: fail closed even if the recheck
+      // cannot reach the server.
+      if (forceSignedOut) {
+        clearAppCache()
+        persist({
+          loading: false,
+          authenticated: false,
+          authEnabled: true,
+          user: null,
+          expiresAt: null,
+          sessionDays: null,
+        })
+        return
+      }
       setState((current) => ({ ...current, loading: false }))
     }
   }, [persist])
@@ -79,8 +93,9 @@ export function AuthProvider({ children }) {
       clearAppCache()
       // A 401/SSE expiry is not a fresh status payload. Defer to the same
       // normalization refresh() uses so a bootstrap status result is not
-      // overwritten with blank user/session metadata.
-      refresh()
+      // overwritten with blank user/session metadata. A 401 is authoritative,
+      // so a failed status recheck must still end on the login screen.
+      refresh(true)
     })
     const revalidate = () => {
       if (navigator.onLine) refresh()

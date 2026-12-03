@@ -186,7 +186,9 @@ export default function Layout({ children }) {
           <span>Live over MQTT · stored in SQLite · works offline as an installed app</span>
           <span className="build-identity">
             {BUILD_ENV === 'staging' ? 'Staging build' : 'Production build'} · <a
-              href={BUILD_COMMIT !== 'unknown' ? `https://github.com/shrijit37/qubo-aqi-dashboard/commit/${BUILD_COMMIT}` : undefined}
+              href={/^[0-9a-f]{7,40}$/i.test(BUILD_COMMIT)
+                ? `https://github.com/shrijit37/qubo-aqi-dashboard/commit/${encodeURIComponent(BUILD_COMMIT)}`
+                : undefined}
               target="_blank"
               rel="noreferrer"
               title={BUILD_COMMIT}

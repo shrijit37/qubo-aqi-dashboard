@@ -342,7 +342,8 @@ def analyze(
             "id": "decay",
             "label": "Night clean-up is slower than daytime",
             "pass": day_hl is not None and night_hl is not None and night_hl >= day_hl * 1.5,
-            "detail": (f"day {day_hl} min vs night {night_hl} min" if day_hl and night_hl else "not enough decay runs"),
+            "detail": (f"day {day_hl} min vs night {night_hl} min"
+                       if day_hl is not None and night_hl is not None else "not enough decay runs"),
         },
         {
             "id": "cooling",

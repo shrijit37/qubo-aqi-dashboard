@@ -336,11 +336,18 @@ class Store:
         return loc
 
     def upsert_outdoor(self, hour: int, pm25: float | None, us_aqi: float | None, pm10: float | None) -> None:
-        self.conn.execute(
+        self.upsert_outdoor_batch([(hour, pm25, us_aqi, pm10)])
+
+    def upsert_outdoor_batch(self, rows: list[tuple]) -> None:
+        """One transaction per refresh instead of one fsync per hour."""
+        if not rows:
+            return
+        fetched_at = utc_iso()
+        self.conn.executemany(
             "INSERT INTO outdoor(hour, pm25, us_aqi, pm10, fetched_at) VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(hour) DO UPDATE SET pm25 = excluded.pm25, us_aqi = excluded.us_aqi, "
             "pm10 = excluded.pm10, fetched_at = excluded.fetched_at",
-            (hour, pm25, us_aqi, pm10, utc_iso()),
+            [(*row, fetched_at) for row in rows],
         )
         self.conn.commit()
 
@@ -588,16 +595,18 @@ async def _refresh_cams(hub: Hub, session: web.ClientSession, loc: dict[str, Any
         data = await resp.json()
     hourly = data.get("hourly") or {}
     times = hourly.get("time") or []
+    rows = []
     for i, ts in enumerate(times):
         hour = int(ts) // 3600 * 3600
         if hour < time.time() - 169 * 3600:
             continue
-        hub.store.upsert_outdoor(
+        rows.append((
             hour,
             (hourly.get("pm2_5") or [None] * len(times))[i],
             (hourly.get("us_aqi") or [None] * len(times))[i],
             (hourly.get("pm10") or [None] * len(times))[i],
-        )
+        ))
+    hub.store.upsert_outdoor_batch(rows)
     current = data.get("current")
     if current:
         hub.store.set_setting("outdoor_current", {

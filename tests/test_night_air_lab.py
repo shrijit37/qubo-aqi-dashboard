@@ -123,6 +123,21 @@ class AnalyzeTests(unittest.TestCase):
         # daylight in Sydney (11:00 AEDT) and must not be called night.
         self.assertEqual(by_hour.get((DAY - 2) * 86400), "day")
 
+    def test_zero_half_life_is_reported(self):
+        """A computed 0.0 min half-life must not render as 'not enough runs'."""
+        readings = []
+        for day in (DAY - 1, DAY):
+            ev = night_air.sun_event(LOC["latitude"], LOC["longitude"], day)
+            for hour in (ev["sunrise"] + 3600, ev["sunset"] + 3600):
+                base = int(hour // 3600) * 3600
+                for i in range(8):
+                    readings.append({"minute": base + i * 60, "pm25": 10 ** (40 - 8 * i)})
+        result = night_air.analyze(readings, [], [], LOC, 48)
+        self.assertTrue(result["available"])
+        self.assertEqual(result["metrics"]["day_half_life_min"], 0.0)
+        decay = next(c for c in result["checks"] if c["id"] == "decay")
+        self.assertIn("day 0.0 min", decay["detail"])
+
     def test_zero_ratio_cannot_pass(self):
         """A clean room with 0 indoor PM2.5 must not score a ratio jump."""
         readings, outdoor = [], []

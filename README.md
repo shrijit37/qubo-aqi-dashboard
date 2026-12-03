@@ -166,9 +166,13 @@ Configure the workflows with these repository secrets:
 
 | Secret | Value |
 |---|---|
-| `COOLIFY_TOKEN` | Coolify API token with deploy access |
+| `COOLIFY_TOKEN` | Coolify API token with deploy access for staging |
 | `COOLIFY_APP_UUID` | UUID of the staging application in Coolify |
-| `COOLIFY_PROD_APP_UUID` | UUID of the production application in Coolify |
+
+Production credentials are **not** repository secrets: `production.yml` uses
+the protected `production` environment. Define `COOLIFY_PROD_APP_UUID` (and,
+preferably, a separate production-only `COOLIFY_TOKEN`) as secrets on that
+environment and enable required reviewers there. See `DEPLOY.md`.
 
 The deployment API base URL is pinned to a trusted HTTPS host in the workflows;
 it is not a configurable variable, so the deploy token is never sent to a host

@@ -106,5 +106,5 @@ jobs:
           set -euo pipefail
           curl -fsS -X POST \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
-            "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true"
+            "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true" >/dev/null
           echo "::notice::Staging deploy queued from ${STAGING_BRANCH} (${STAGING_SHA})."

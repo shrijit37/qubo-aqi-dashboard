@@ -1,5 +1,8 @@
 """Guards for the production/staging workflow split."""
 
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -50,8 +53,29 @@ class DeployWorkflowTests(unittest.TestCase):
             for step in workflow["jobs"]["deploy"]["steps"]:
                 url = step.get("env", {}).get("COOLIFY_BASE_URL")
                 if url is not None:
-                    self.assertTrue(url.startswith("https://"), url)
-                    self.assertNotIn("vars.", url)
+                    self.assertEqual(url, "https://coolify.shrijit.tech")
+
+    def test_branch_guard_script_is_executed(self):
+        script = self.step(self.staging, "Resolve target branch and commit")["run"]
+        for branch, expected_rc in (
+            ("feature/ok", 0), ("master", 1), ("bad branch!", 1), ("", 1),
+        ):
+            with self.subTest(branch=branch):
+                with tempfile.NamedTemporaryFile(mode="w+", delete=False) as out:
+                    output = out.name
+                try:
+                    env = dict(
+                        os.environ,
+                        EVENT="push",
+                        PUSHED_BRANCH=branch,
+                        DISPATCH_BRANCH="",
+                        GITHUB_SHA="a" * 40,
+                        GITHUB_OUTPUT=output,
+                    )
+                    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, expected_rc, result.stderr)
+                finally:
+                    os.unlink(output)
 
     @staticmethod
     def step(workflow, name):
@@ -68,10 +92,23 @@ class DeployWorkflowTests(unittest.TestCase):
         push = self.production["on"]["push"]
         self.assertEqual(push["branches"], ["master"])
         self.assertNotIn("branches-ignore", push)
-        self.assertEqual(
-            self.production["jobs"]["deploy"]["if"],
-            "github.ref == 'refs/heads/master'",
-        )
+
+    def test_production_uses_protected_environment_and_fails_on_other_refs(self):
+        job = self.production["jobs"]["deploy"]
+        self.assertEqual(job.get("environment"), "production")
+        self.assertNotIn("if", job)  # no green skip on a non-master dispatch
+        guard = self.step(self.production, "Refuse non-master refs")
+        self.assertIn("github.ref != 'refs/heads/master'", guard.get("if", ""))
+        self.assertIn("exit 1", guard["run"])
+
+    def test_deploy_requests_do_not_echo_api_responses(self):
+        for workflow in (self.staging, self.production):
+            with self.subTest(workflow=workflow["name"] if "name" in workflow else ""):
+                trigger = next(
+                    s for s in workflow["jobs"]["deploy"]["steps"]
+                    if s["name"].endswith("deploy")
+                )
+                self.assertIn(">/dev/null", trigger["run"])
 
     def test_production_pins_master_commit_on_a_separate_app(self):
         steps = self.production["jobs"]["deploy"]["steps"]
@@ -89,6 +126,7 @@ class DeployWorkflowTests(unittest.TestCase):
             "APP_ENV=staging",
             "merged pull requests",
             "Trust model",
+            "environment secrets",
             "Debugging a failed deployment",
         ):
             self.assertIn(expected, guide)

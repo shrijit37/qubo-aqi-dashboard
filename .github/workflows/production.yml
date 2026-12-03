@@ -18,9 +18,17 @@ permissions:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/master'
+    # Production credentials belong to a protected environment, not to the
+    # repository-wide secret set that every branch's workflow can read.
+    environment: production
     runs-on: ubuntu-latest
     steps:
+      - name: Refuse non-master refs
+        if: github.ref != 'refs/heads/master'
+        run: |
+          echo "::error::Production deploy only runs from master."
+          exit 1
+
       - name: Resolve production commit
         id: target
         env:
@@ -67,5 +75,5 @@ jobs:
           set -euo pipefail
           curl -fsS -X POST \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
-            "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_PROD_APP_UUID}&force=true"
+            "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_PROD_APP_UUID}&force=true" >/dev/null
           echo "::notice::Production deploy queued from ${PRODUCTION_BRANCH} (${PRODUCTION_SHA})."

@@ -47,14 +47,17 @@ Runs are serialized per target: a newer staging push cancels older **queued or
 in-progress** staging runs so the newest branch head wins; production deploys
 are not cancelled once started.
 
-**Trust model:** these are repository secrets, so workflows running from any
-branch can read them. Anyone who can push a branch can change that branch's
-copy of `staging.yml` and therefore obtain production deploy capability,
-because `COOLIFY_TOKEN` and `COOLIFY_PROD_APP_UUID` are shared secrets. If that
-is not the intended trust boundary, restrict branch write access or move the
-production secret into a protected GitHub environment with required
-reviewers. This split separates deployments by event; it is not a privilege
-boundary between branches.
+**Trust model:** staging secrets are repository secrets, and a branch can edit
+its own copy of `staging.yml`, so branch write access implies staging deploy
+capability by design. Production is deliberately different: `production.yml`
+declares `environment: production`, and its credentials must be defined as
+**environment secrets on that environment** (ideally a separate, production-only
+API token plus `COOLIFY_PROD_APP_UUID`), with required reviewers enabled. A
+branch workflow cannot read another environment's secrets without that
+environment's approval. Remove any repository-level `COOLIFY_PROD_APP_UUID`
+after the environment secrets are in place; otherwise a branch could still
+reach the production application. The event split alone is not a privilege
+boundary — the environment is.
 
 **Important:** for push events GitHub reads the workflow definition from the
 pushed branch itself. Every branch that should drive staging must therefore
@@ -62,11 +65,19 @@ contain `staging.yml`. `production.yml` only needs to exist on `master`.
 
 ## Configuration
 
-Configure these as repository secrets — never commit their values:
+Never commit credential values. Configure:
 
-- `COOLIFY_TOKEN` — an API token with deploy access to both applications.
-- `COOLIFY_APP_UUID` — identifier of the staging application.
-- `COOLIFY_PROD_APP_UUID` — identifier of the production application.
+- **Repository secrets** (used by `staging.yml`):
+  - `COOLIFY_TOKEN` — an API token with deploy access to the staging app.
+  - `COOLIFY_APP_UUID` — identifier of the staging application.
+- **`production` environment secrets** (used by `production.yml`):
+  - `COOLIFY_PROD_APP_UUID` — identifier of the production application.
+  - `COOLIFY_TOKEN` — preferably a separate production-only token; environment
+    secrets override repository secrets of the same name in that job.
+
+Enable required reviewers on the `production` environment so a branch writer
+cannot deploy production without approval, and remove any repository-level
+`COOLIFY_PROD_APP_UUID`.
 
 The deployment API base URL is pinned to the trusted HTTPS host in both
 workflows. It is deliberately not configurable through a repository variable:

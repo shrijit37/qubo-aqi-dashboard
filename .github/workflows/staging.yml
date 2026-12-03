@@ -38,6 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = "push" ] && [ "${DELETED:-}" = "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Branch deleted; skipping staging deploy."
             exit 0
           fi
@@ -83,6 +84,7 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Point Coolify staging at the pushed commit
+        if: steps.target.outputs.skip != 'true'
         env:
           STAGING_BRANCH: ${{ steps.target.outputs.name }}
           STAGING_SHA: ${{ steps.target.outputs.sha }}
@@ -104,6 +106,7 @@ jobs:
             "${COOLIFY_BASE_URL}/api/v1/applications/${COOLIFY_APP_UUID}" >/dev/null
 
       - name: Trigger staging deploy
+        if: steps.target.outputs.skip != 'true'
         env:
           STAGING_BRANCH: ${{ steps.target.outputs.name }}
           STAGING_SHA: ${{ steps.target.outputs.sha }}

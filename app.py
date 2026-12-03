@@ -1265,7 +1265,9 @@ async def handle_stream(request: web.Request) -> web.StreamResponse:
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=100)
     hub.subscribers.add(queue)
     try:
-        await write_sse(resp, {"type": "snapshot", **hub.snapshot()})
+        # useLive.absorb reads a reading from payload.data; nest the snapshot
+        # there so a fresh SSE reading clears cached/stale markers on its own.
+        await write_sse(resp, {"type": "snapshot", "data": hub.snapshot()})
         while True:
             # auth_middleware authenticates only when the stream is opened.
             # Revalidate on every iteration (at least every 15 s) so sign-out

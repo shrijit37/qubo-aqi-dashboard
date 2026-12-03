@@ -114,8 +114,8 @@ def create_session_token(
     version: int = 0,
 ) -> tuple[str, int]:
     """Create ``(token, expires_at)`` for a user."""
-    issued_at = int(time.time() if now is None else now)
-    lifetime = session_ttl_seconds() if ttl is None else int(ttl)
+    issued_at = time.time() if now is None else now
+    lifetime = session_ttl_seconds() if ttl is None else ttl
     payload = {
         "sub": user,
         "iat": issued_at,
@@ -161,7 +161,9 @@ def verify_session_token(
     expires_at = payload.get("exp")
     if not isinstance(subject, str) or not isinstance(expires_at, (int, float)):
         return None
-    current_time = int(time.time() if now is None else now)
+    # Use the untruncated time so a token stops being valid the instant its
+    # exp passes, not up to a second later.
+    current_time = time.time() if now is None else now
     if expires_at <= current_time:
         return None
     version = payload.get("ver", 0)

@@ -327,6 +327,25 @@ class Store(ForecastStoreMixin):
         )
         self.conn.commit()
 
+    def increment_setting_int(self, key: str, amount: int = 1) -> int:
+        """Atomically bump an integer setting and return the committed value."""
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            row = self.conn.execute(
+                "SELECT value FROM settings WHERE key = ?", (key,)
+            ).fetchone()
+            try:
+                current = int(json.loads(row[0])) if row is not None else 0
+            except (json.JSONDecodeError, TypeError, ValueError):
+                current = 0
+            value = current + amount
+            self.conn.execute(
+                "INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                (key, json.dumps(value), utc_iso()),
+            )
+        return value
+
     def location(self) -> dict[str, Any] | None:
         return self.get_setting("location")
 
@@ -1006,9 +1025,11 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
             status=503,
             headers={"Cache-Control": "no-store"},
         )
-    version = session_version(request) + 1
     try:
-        store.set_setting("session_version", version)
+        # Read and write inside one BEGIN IMMEDIATE transaction: two concurrent
+        # sign-outs must not both compute the same +1 and leave the older cookie
+        # valid. The committed value is the only one we may report as current.
+        version = store.increment_setting_int("session_version", 1)
     except Exception:  # noqa: BLE001 - never claim success on a failed revocation
         LOG.warning("Could not persist session revocation", exc_info=True)
         return web.json_response(

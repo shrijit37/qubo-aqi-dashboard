@@ -72,6 +72,17 @@ class PredictTests(unittest.TestCase):
         self.assertEqual(result["reason"], "insufficient_data")
         self.assertEqual(result["points"], [])
 
+    def test_stale_history_is_unavailable_when_predicting_now(self):
+        rows = readings([90] * 30, self.now - 25 * 60)
+        result = forecast.predict(rows, self.now)
+        self.assertFalse(result["available"])
+        self.assertEqual(result["reason"], "stale_data")
+        self.assertEqual(result["points"], [])
+
+    def test_recent_history_still_forecasts(self):
+        result = forecast.predict(readings([90] * 30, self.now - 60), self.now - 60)
+        self.assertTrue(result["available"])
+
     def test_gap_breaks_the_window(self):
         rows = readings([90] * 20, self.now)
         for row in rows[:25]:

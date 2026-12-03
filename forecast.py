@@ -153,6 +153,12 @@ def predict(readings: list[dict[str, Any]], now: float | None = None) -> dict[st
         segment.append((minute, value))
     segment.reverse()
 
+    # A direct call (backfill, API helper) can be made long after the newest
+    # sample. Extrapolating from a stale anchor would stamp a current minute
+    # with a forecast built from old air, so refuse it instead.
+    if segment and now_minute - segment[-1][0] > 120:
+        return unavailable("stale_data", now)
+
     span_min = (segment[-1][0] - segment[0][0]) / 60 if len(segment) >= 2 else 0
     if len(segment) < MIN_POINTS or span_min < MIN_SPAN_MIN:
         return unavailable("insufficient_data", now)

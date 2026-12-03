@@ -73,10 +73,10 @@ def main() -> None:
             if a15 is not None and last is not None:
                 persistence.append(abs(last - a15))
             if result["improvement_min"] and result["target_aqi"]:
-                improvements += 1
                 before = forecast.pm25_to_aqi(actual.get(minute))
                 if before is None or before <= result["target_aqi"]:
-                    continue  # already in the better band: no crossing to score
+                    continue  # already in the better band: no crossing, no denominator
+                improvements += 1
                 # Score around the predicted minute, keeping one entry per
                 # elapsed minute so a gap cannot look consecutive.
                 aqis = [

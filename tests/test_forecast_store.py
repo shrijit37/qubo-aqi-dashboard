@@ -181,8 +181,10 @@ class ForecastLogTests(unittest.TestCase):
         for minute in range(at + 60, at + 21 * 60, 60):
             self.store.add(minute, 30)
         accuracy = self.store.forecast_accuracy(24)
-        self.assertEqual(accuracy["improvement"]["count"], 1)
+        # Not eligible for a crossing, so it is neither a hit nor a miss.
+        self.assertEqual(accuracy["improvement"]["count"], 0)
         self.assertEqual(accuracy["improvement"]["hits"], 0)
+        self.assertIsNone(accuracy["improvement"]["rate"])
 
     def test_improvement_miss_when_levels_stay_high(self):
         at = self.now - 3600

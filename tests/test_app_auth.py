@@ -3,6 +3,7 @@ import ipaddress
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -49,6 +50,11 @@ class MemoryStore:
 
     def set_setting(self, key, value):
         self.values[key] = value
+
+    def increment_setting_int(self, key, amount=1):
+        value = int(self.values.get(key, 0) or 0) + amount
+        self.values[key] = value
+        return value
 
 
 class AuthApiTests(unittest.IsolatedAsyncioTestCase):
@@ -148,7 +154,7 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
             json={"username": "alice", "password": "correct horse"},
             headers={"Origin": self.origin},
         )
-        with patch.object(self.hub.store, "set_setting", side_effect=OSError("disk full")):
+        with patch.object(self.hub.store, "increment_setting_int", side_effect=OSError("disk full")):
             response = await self.client.post(
                 "/api/auth/logout", headers={"Origin": self.origin}
             )
@@ -510,6 +516,43 @@ class SessionSecretTests(unittest.TestCase):
             dashboard.ensure_session_secret(store)
             self.assertEqual(os.environ["AQI_SESSION_SECRET"], "x" * 40)
             self.assertEqual(store.values, {})
+
+
+class SessionVersionTests(unittest.TestCase):
+    def test_atomic_increment_does_not_lose_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = dashboard.Store(Path(tmp) / "aqi.sqlite3")
+            results = [store.increment_setting_int("session_version", 1) for _ in range(8)]
+            self.assertEqual(sorted(results), list(range(1, 9)))
+            self.assertEqual(store.get_setting("session_version", 0), 8)
+            store.close()
+
+    def test_concurrent_increments_are_strictly_increasing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "aqi.sqlite3"
+
+            # Each worker owns its connection, created on its own thread, as
+            # separate processes/request handlers would. A plain read-then-write
+            # would hand out duplicate +1 values under this contention.
+            def worker(_):
+                store = dashboard.Store(path)
+                try:
+                    return [
+                        store.increment_setting_int("session_version", 1)
+                        for _ in range(6)
+                    ]
+                finally:
+                    store.close()
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = [value for chunk in pool.map(worker, range(4)) for value in chunk]
+            self.assertEqual(sorted(results), list(range(1, 25)))
+
+            verify = dashboard.Store(path)
+            try:
+                self.assertEqual(verify.get_setting("session_version", 0), 24)
+            finally:
+                verify.close()
 
 
 if __name__ == "__main__":

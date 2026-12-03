@@ -183,12 +183,13 @@ class ForecastStoreMixin:
             end = minute + (int(improvement_min) + 10) * 60
             if end > now_minute:
                 continue
-            scored_improvements += 1
             # "Reach a better band" requires actually starting above it. Air
-            # that was already good and simply stayed there is not a hit.
+            # that was already good and simply stayed there is not a hit, and
+            # must not inflate the denominator of the hit rate either.
             before = pm25_to_aqi(actuals.get(minute))
             if before is None or before <= target_aqi:
                 continue
+            scored_improvements += 1
             # Score around the predicted minute, not from minute 1: a band
             # already better before the forecast said so is not a hit.
             # Keep one entry per elapsed minute so a gap cannot look like two

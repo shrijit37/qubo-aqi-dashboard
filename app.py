@@ -840,18 +840,13 @@ def note_login_failure(key: str, address: str | None = None) -> None:
         # Bound the map, but never evict an active lockout: a rotating attacker
         # must not be able to clear a throttled account by filling the map.
         if len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS and bucket not in _LOGIN_FAILURES:
-            expired = [
-                key for key, attempts in _LOGIN_FAILURES.items()
-                if not attempts or now - max(attempts) >= LOGIN_WINDOW_SECONDS
-            ]
-            if not expired:
-                # Fail closed: do not evict an active lockout, but still record
-                # the attempt in a shared overflow bucket so a saturated map
-                # cannot turn the limiter off for new keys.
-                LOG.warning("Login failure map is full; recording failure in overflow bucket")
-                _LOGIN_FAILURES.setdefault(OVERFLOW_FAILURE_KEY, []).append(now)
-                return
-            _LOGIN_FAILURES.pop(min(expired, key=lambda k: max(_LOGIN_FAILURES[k])), None)
+            # _prune_login_failures() already removed expired buckets, so any
+            # remaining bucket is an active lockout and must not be evicted.
+            # Fail closed instead: account for the attempt in a shared overflow
+            # bucket so a saturated map cannot turn the limiter off.
+            LOG.warning("Login failure map is full; recording failure in overflow bucket")
+            _LOGIN_FAILURES.setdefault(OVERFLOW_FAILURE_KEY, []).append(now)
+            return
         _LOGIN_FAILURES.setdefault(bucket, []).append(now)
 
 
@@ -886,7 +881,7 @@ async def auth_middleware(request: web.Request, handler: Any) -> web.StreamRespo
     # assets. Any other path (including future files placed in dist/) requires
     # a session rather than being public by default.
     public_shell = path in {
-        "/", "/insights", "/index.html", "/offline.html",
+        "/", "/login", "/insights", "/index.html", "/offline.html",
         "/manifest.webmanifest", "/sw.js", "/favicon.svg",
         "/icon-192.png", "/icon-512.png",
         "/icon-maskable.svg", "/icon-maskable-512.png",

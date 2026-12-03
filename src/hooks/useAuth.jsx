@@ -134,11 +134,11 @@ export function AuthProvider({ children }) {
     } catch (error) {
       // A network failure must not pretend the HttpOnly cookie was revoked.
       if (!(error instanceof AuthError)) throw error
-      // A 401 means this request was not authenticated. The legacy Basic flow
-      // can leave credentials cached by the browser for this origin, so the
-      // next request would silently sign the user back in after we clear local
-      // state. Surface that instead of claiming a successful sign-out.
-      if (error.status === 401) {
+      // 409 is the server's explicit "Basic credentials are cached" signal:
+      // signing out cannot revoke them, so tell the user instead of clearing
+      // local state and claiming success. A 401 is an ordinary expired/missing
+      // session and flows through the shared unauthorized handling.
+      if (error.status === 409) {
         throw new AuthError(
           'Saved browser sign-in details may still restore access. Remove this site’s saved password, then sign out again.',
           error.status,

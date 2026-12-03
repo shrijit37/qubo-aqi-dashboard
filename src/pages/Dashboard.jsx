@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getHistory, getLatest } from '../lib/api'
-import { category, dateTimeLabel, timeLabel } from '../lib/format'
+import { ageLabel, category, dateTimeLabel, timeLabel } from '../lib/format'
+import { readCachedValue, writeCache } from '../lib/cache'
 import { useLive } from '../hooks/useLive'
+import { useNow } from '../hooks/useNow'
 import LineChart from '../components/LineChart'
 import StatBento from '../components/StatBento'
 import AqiCrystalBall from '../components/AqiCrystalBall'
 import { Link } from 'react-router-dom'
 
 const HOURS = [1, 6, 24]
+const MAX_CACHED_ROWS = 2000
 
 const Icon = ({ children }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -16,29 +19,100 @@ const Icon = ({ children }) => (
 )
 
 export default function Dashboard() {
-  const { status, latest: liveLatest, summary: liveSummary, outdoorCurrent, subscribe } = useLive()
+  const {
+    status, latest: liveLatest, summary: liveSummary, outdoorCurrent,
+    connection, lastUpdated, subscribe,
+  } = useLive()
+  const now = useNow()
+  // A cold first load has no reading yet, so it must not claim to be showing
+  // cached data. Only stale *existing* readings get the cached marker.
+  const cached = connection !== 'live' && Boolean(lastUpdated)
   const [history, setHistory] = useState([])
   const [windowHours, setWindowHours] = useState(6)
   const [localLatest, setLocalLatest] = useState(null)
   const [localSummary, setLocalSummary] = useState(null)
   const [, forceTick] = useState(0)
+  const mounted = useRef(true)
+  const cachePayload = useRef(null)
+  // The key whose rows are actually in `history`. Until a fetch (or cached
+  // fallback) for the selected window completes, do not persist old rows under
+  // the new key.
+  const [loadedKey, setLoadedKey] = useState(null)
+
+  const cacheKey = `history:${windowHours}`
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const load = useCallback(async () => {
     try {
       const [latest, hist] = await Promise.all([getLatest(), getHistory(windowHours)])
+      if (!mounted.current) return
       if (latest.latest) setLocalLatest(latest.latest)
       if (latest.summary_24h) setLocalSummary(latest.summary_24h)
       setHistory(hist.readings || [])
+      setLoadedKey(cacheKey)
     } catch (error) {
+      if (!mounted.current) return
       console.warn('poll failed', error)
+      const cached = readCachedValue(cacheKey)
+      if (cached) {
+        if (cached.latest) setLocalLatest(cached.latest)
+        if (cached.summary) setLocalSummary(cached.summary)
+        if (Array.isArray(cached.readings)) setHistory(cached.readings)
+        setLoadedKey(cacheKey)
+      } else {
+        // No rows for the selected window: never show the previous window's
+        // data under a new tab, and never persist it under the new key.
+        setHistory([])
+        setLoadedKey(null)
+      }
     }
-  }, [windowHours])
+  }, [windowHours, cacheKey])
 
   useEffect(() => { load() }, [load])
   useEffect(() => {
     const timer = setInterval(load, 60_000)
     return () => clearInterval(timer)
   }, [load])
+
+  // Keep the last successful window on disk so a cold offline launch is useful.
+  // Writes are debounced and capped: SSE updates arrive every minute, and the
+  // 168h window can otherwise stringify thousands of rows on each reading.
+  useEffect(() => {
+    cachePayload.current = {
+      cacheKey,
+      readings: history,
+      latest: localLatest,
+      summary: localSummary,
+    }
+  }, [cacheKey, history, localLatest, localSummary])
+
+  const persistHistory = useCallback(() => {
+    const payload = cachePayload.current
+    if (
+      !mounted.current || !payload || !payload.readings.length
+      || payload.cacheKey !== loadedKey
+    ) return
+    writeCache(payload.cacheKey, {
+      readings: payload.readings.slice(-MAX_CACHED_ROWS),
+      latest: payload.latest,
+      summary: payload.summary,
+    })
+  }, [loadedKey])
+
+  useEffect(() => {
+    if (!history.length || loadedKey !== cacheKey) return undefined
+    const timer = setTimeout(persistHistory, 2000)
+    return () => clearTimeout(timer)
+  }, [history, localLatest, localSummary, cacheKey, loadedKey, persistHistory])
+
+  useEffect(() => {
+    window.addEventListener('pagehide', persistHistory)
+    return () => window.removeEventListener('pagehide', persistHistory)
+  }, [persistHistory])
 
   useEffect(() => subscribe((msg) => {
     if (msg.type === 'reading' && msg.data) {
@@ -145,8 +219,13 @@ export default function Dashboard() {
           style={{ background: `radial-gradient(circle, ${cat.color}, transparent 68%)` }}
         />
         <div className="hero-stage__head">
-          <span className="eyebrow">Live indoor air quality</span>
+          <span className="eyebrow">{cached ? 'Indoor air quality' : 'Live indoor air quality'}</span>
           <span className="badge" style={{ color: cat.color, background: cat.bg }}>{cat.label}</span>
+          {cached && (
+            <span className="cached-badge" title="Saved readings; the next successful connection refreshes them automatically.">
+              Cached · not live{lastUpdated ? ` · ${ageLabel(lastUpdated, now)}` : ''}
+            </span>
+          )}
         </div>
         <AqiCrystalBall
           size={0.7}
@@ -157,7 +236,11 @@ export default function Dashboard() {
         <p className="hero-stage__note">{cat.note}</p>
         <div className="hero-stage__scale">
           <div className="scale-head">
-            <span>{latest ? `Updated ${timeLabel(new Date(latest.recorded_at).getTime())}` : 'Waiting for data'}</span>
+            <span>
+              {cached && lastUpdated
+                ? `Cached reading from ${timeLabel(lastUpdated)} · ${ageLabel(lastUpdated, now)}`
+                : latest ? `Updated ${timeLabel(new Date(latest.recorded_at).getTime())}` : 'Waiting for data'}
+            </span>
             <span>Tap the orb for indoor / outdoor</span>
           </div>
           <div className="scale-track"><div className="marker" style={{ left: `${pct}%` }} /></div>
@@ -173,7 +256,9 @@ export default function Dashboard() {
         <div className="chart-head">
           <div>
             <h2 className="chart-title">PM2.5 history</h2>
-            <div className="chart-sub">Saved every minute · hover for details</div>
+            <div className="chart-sub">
+              Saved every minute · hover for details{cached ? ' · showing cached data' : ''}
+            </div>
           </div>
           <div className="tabs">
             {HOURS.map((h) => (

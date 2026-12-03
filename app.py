@@ -16,22 +16,34 @@ Environment variables:
 from __future__ import annotations
 
 import asyncio
-import base64
 import csv
-import hmac
 import io
+import ipaddress
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, web
 from qubopy import QuboAuth, QuboClient, QuboMqttEvent, QuboMqttListener
 from qubopy.devices import QuboAirPurifier
+
+from aqi_auth import (
+    SESSION_COOKIE,
+    auth_enabled,
+    basic_auth_username,
+    basic_token_matches,
+    create_session_token,
+    credentials_match,
+    session_days,
+    verify_session_token,
+)
 
 LOG = logging.getLogger("aqi")
 logging.basicConfig(
@@ -46,6 +58,52 @@ PORT = int(os.getenv("PORT", "3000"))
 REFRESH_INTERVAL = max(10, int(os.getenv("REFRESH_INTERVAL", "30")))
 OPENMETEO_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+
+CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "font-src 'self'; "
+    "worker-src 'self'; "
+    "manifest-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "object-src 'none'"
+)
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_MAX_FAILURES = 10
+LOGIN_MAX_KEYS = 4096
+
+def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
+    """CIDRs whose X-Forwarded-For may be trusted (never inferred from privacy)."""
+    networks = []
+    for entry in os.getenv("AQI_TRUSTED_PROXIES", "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            LOG.warning("Ignoring invalid AQI_TRUSTED_PROXIES entry: %s", entry)
+    return tuple(networks)
+
+
+ALLOWED_ORIGINS = tuple(
+    value.strip().lower()
+    for value in os.getenv("AQI_ALLOWED_ORIGINS", "").split(",")
+    if value.strip()
+)
+
+TRUSTED_PROXIES = _trusted_proxy_networks()
+if not TRUSTED_PROXIES:
+    LOG.warning(
+        "AQI_TRUSTED_PROXIES is unset; forwarded address/proto headers are ignored. "
+        "Set it to your reverse proxy CIDR when it terminates TLS."
+    )
+_LOGIN_FAILURES: dict[str, list[float]] = {}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS readings (
@@ -173,16 +231,19 @@ class Store:
         return self.conn.execute("SELECT 1 FROM readings WHERE minute = ?", (minute_key(ts),)).fetchone() is not None
 
     def update_state(self, state: dict[str, Any], ts: float | None = None) -> None:
+        # recorded_at is the sample time, not the device-state poll time.
+        # Overwriting it on every REST shadow poll would make a stale PM2.5
+        # reading look freshly measured to the cached-age UI.
         self.conn.execute(
             """
-            UPDATE readings SET recorded_at = ?, source = ?,
+            UPDATE readings SET source = ?,
                 is_on = COALESCE(?, is_on), fan_speed = COALESCE(?, fan_speed),
                 mode = COALESCE(?, mode), child_lock = COALESCE(?, child_lock),
                 filter_life = COALESCE(?, filter_life)
             WHERE minute = ?
             """,
             (
-                utc_iso(ts), state.get("source", "rest"),
+                state.get("source", "rest"),
                 self._flag(state.get("is_on")), state.get("fan_speed"), state.get("mode"),
                 self._flag(state.get("child_lock")), state.get("filter_life"), minute_key(ts),
             ),
@@ -254,6 +315,25 @@ class Store:
             (key, json.dumps(value), utc_iso()),
         )
         self.conn.commit()
+
+    def increment_setting_int(self, key: str, amount: int = 1) -> int:
+        """Atomically bump an integer setting and return the committed value."""
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            row = self.conn.execute(
+                "SELECT value FROM settings WHERE key = ?", (key,)
+            ).fetchone()
+            try:
+                current = int(json.loads(row[0])) if row is not None else 0
+            except (json.JSONDecodeError, TypeError, ValueError):
+                current = 0
+            value = current + amount
+            self.conn.execute(
+                "INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                (key, json.dumps(value), utc_iso()),
+            )
+        return value
 
     def location(self) -> dict[str, Any] | None:
         return self.get_setting("location")
@@ -533,25 +613,482 @@ async def outdoor_loop(hub: Hub, session: web.ClientSession, stop: asyncio.Event
 # --------------------------------------------------------------------------- #
 
 
-@web.middleware
-async def basic_auth(request: web.Request, handler: Any) -> web.StreamResponse:
-    user = os.getenv("AQI_USERNAME")
-    password = os.getenv("AQI_PASSWORD")
-    if not user or not password:
-        return await handler(request)
-    header = request.headers.get("Authorization", "")
-    if header.startswith("Basic "):
+def trusted_peer(request: web.Request) -> bool:
+    """True only when the immediate peer is a configured reverse proxy."""
+    try:
+        peer_ip = ipaddress.ip_address(request.remote or "")
+    except ValueError:
+        return False
+    return any(peer_ip in network for network in TRUSTED_PROXIES)
+
+
+def request_is_https(request: web.Request) -> bool:
+    if request.secure:
+        return True
+    # X-Forwarded-Proto is as spoofable as X-Forwarded-For: only honor it from
+    # the same explicitly configured proxy allowlist.
+    if not trusted_peer(request):
+        return False
+    # Take the rightmost hop: that is the value appended by the trusted edge
+    # proxy. A client-supplied leftmost value could otherwise claim https.
+    forwarded = request.headers.get("X-Forwarded-Proto", "").split(",")[-1].strip().lower()
+    return forwarded == "https"
+
+
+def _split_host_port(host: str) -> tuple[str, str | None]:
+    """Split a Host header into hostname and explicit port (IPv6-aware)."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        if end < 0:
+            return host, None
+        remainder = host[end + 1:]
+        port = remainder[1:] if remainder.startswith(":") else None
+        return host[1:end], port or None
+    if ":" in host:
+        name, port = host.rsplit(":", 1)
+        return name, port or None
+    return host, None
+
+
+def same_origin_request(request: web.Request) -> bool:
+    """Require an explicit ``Origin`` that matches this deployment.
+
+    Browsers send ``Origin`` on every same-origin POST, so in-app writes keep
+    working. A missing ``Origin`` is rejected rather than failing open. Both
+    sides are normalized (hostname, effective port, no userinfo) so spelling
+    tricks cannot bypass the check, and modern browsers' ``Sec-Fetch-Site`` is
+    honoured when present. A TLS-terminating proxy is supported through the
+    trusted ``X-Forwarded-Proto`` value used by ``request_is_https``.
+    """
+    origin = request.headers.get("Origin")
+    if not origin:
+        return False
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return False
+    fetch_site = request.headers.get("Sec-Fetch-Site")
+    if fetch_site is not None and fetch_site != "same-origin":
+        return False
+    # urllib validates ports lazily: reading .port on "http://host:99999"
+    # raises ValueError. Treat any malformed Origin as a clean 403.
+    try:
+        origin_port = str(parsed.port) if parsed.port is not None else None
+    except ValueError:
+        return False
+    # An explicit canonical origin list wins when configured (TLS proxy,
+    # custom public hostname); otherwise compare against the normalized Host.
+    allowed = ALLOWED_ORIGINS
+    def effective_port(value: str, scheme: str) -> str:
         try:
-            decoded = base64.b64decode(header[6:]).decode("utf-8")
-            supplied_user, _, supplied_pass = decoded.partition(":")
-            if hmac.compare_digest(supplied_user, user) and hmac.compare_digest(supplied_pass, password):
-                return await handler(request)
-        except (ValueError, UnicodeDecodeError):
-            pass
-    raise web.HTTPUnauthorized(
-        headers={"WWW-Authenticate": 'Basic realm="AQI Insights", charset="UTF-8"'},
-        text="Authentication required",
+            port = urlsplit(value).port
+        except ValueError:
+            return ""
+        return str(port) if port is not None else ("443" if scheme == "https" else "80")
+
+    if allowed:
+        return any(
+            urlsplit(value).scheme == parsed.scheme
+            and (urlsplit(value).hostname or "").lower() == parsed.hostname.lower()
+            and effective_port(value, parsed.scheme)
+            == (origin_port if origin_port is not None else effective_port(origin, parsed.scheme))
+            for value in allowed
+        )
+    internal_scheme = "https" if request_is_https(request) else "http"
+    # A TLS-terminating proxy is the only case where the internal request is
+    # plain HTTP while the browser legitimately sends https://. Otherwise the
+    # Origin's scheme must match the request's own effective scheme.
+    public_scheme = "https" if trusted_tls_proxy(request) else internal_scheme
+    if parsed.scheme != public_scheme:
+        return False
+    expected_port = "443" if public_scheme == "https" else "80"
+    host_name, host_port = _split_host_port(request.host)
+    return (
+        parsed.hostname.lower() == host_name
+        and (origin_port or expected_port) == (host_port or expected_port)
     )
+
+
+def trusted_tls_proxy(request: web.Request) -> bool:
+    """True when a configured proxy terminated TLS for a plain-HTTP request."""
+    return not request.secure and request_is_https(request) and trusted_peer(request)
+
+
+def client_address(request: web.Request) -> str:
+    """Rate-limit key that can only be overridden by a configured proxy.
+
+    Private/loopback peers are *not* automatically trusted: any container or
+    local tunnel can present one and forge X-Forwarded-For. Deployments behind
+    a reverse proxy must list its CIDR in ``AQI_TRUSTED_PROXIES``; everyone else
+    is keyed on the real TCP peer.
+    """
+    peer = request.remote or "unknown"
+    if not trusted_peer(request):
+        return peer
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    hops = [hop.strip()[:64] for hop in forwarded.split(",") if hop.strip()]
+    # The trusted edge appends the client it actually saw. Walk from the right
+    # and ignore infrastructure hops (other proxies in the chain) so the key
+    # is the real client, not a shared proxy address. Walking from the right
+    # also ignores client-supplied XFF prefixes, which a spoofing client can
+    # inject; only entries added by the trusted edge are considered.
+    for hop in reversed(hops):
+        if not is_infrastructure_address(hop):
+            return hop
+    return peer
+
+
+def is_infrastructure_address(value: str) -> bool:
+    """True only when an XFF entry is an explicitly configured proxy hop.
+
+    Private ranges are *not* skipped. A real client can itself be on a private
+    network; treating all RFC1918 addresses as infrastructure would discard the
+    client the trusted edge appended and fall back to a spoofable prefix.
+    """
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return True
+    return any(ip in network for network in TRUSTED_PROXIES)
+
+
+def session_version(request: web.Request) -> int:
+    """Return the authoritative revocation generation for signed sessions.
+
+    Read through the store on every check so a revocation persisted by another
+    request/process is honoured immediately, not just the in-memory copy.
+    """
+    hub = request.app.get("hub")
+    store = getattr(hub, "store", None) if hub is not None else None
+    if store is not None:
+        try:
+            return int(store.get_setting("session_version", 0) or 0)
+        except (TypeError, ValueError):
+            pass
+    try:
+        return int(request.app.get("session_version", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def session_active(request: web.Request) -> bool:
+    """Side-effect-free session check for long-lived stream revalidation.
+
+    ``current_session`` throttles and clears failure buckets for Basic clients.
+    Revalidating an open stream must not mutate that state, or the stream would
+    keep cancelling its own lockout.
+    """
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Basic "):
+        return basic_token_matches(authorization)
+    payload = verify_session_token(
+        request.cookies.get(SESSION_COOKIE),
+        min_version=session_version(request),
+    )
+    return bool(payload and payload.get("sub") == os.getenv("AQI_USERNAME"))
+
+
+def current_session(request: web.Request) -> dict[str, Any] | None:
+    """Accept either the persistent session cookie or legacy Basic auth."""
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Basic "):
+        # Scripts use Basic auth, so it needs the same brute-force accounting
+        # as the JSON login instead of being an unlimited guessing oracle.
+        # Keying by account as well means failures for one login cannot lock
+        # out every user behind a shared reverse-proxy peer.
+        address = client_address(request)
+        key = failure_key(address, basic_auth_username(authorization))
+        if login_rate_limited(key, address):
+            return None
+        if basic_token_matches(authorization):
+            _LOGIN_FAILURES.pop(key, None)
+            return {"sub": os.getenv("AQI_USERNAME"), "basic": True}
+        note_login_failure(key, address)
+        return None
+    payload = verify_session_token(
+        request.cookies.get(SESSION_COOKIE),
+        min_version=session_version(request),
+    )
+    if payload and payload.get("sub") == os.getenv("AQI_USERNAME"):
+        return payload
+    return None
+
+
+def failure_key(address: str, username: str | None) -> str:
+    """Per-address, per-account throttle key (unknown accounts share a bucket)."""
+    return f"{address}|{username or '*'}"
+
+
+def _prune_login_failures(now: float) -> None:
+    for address, attempts in list(_LOGIN_FAILURES.items()):
+        recent = [stamp for stamp in attempts if now - stamp < LOGIN_WINDOW_SECONDS]
+        if recent:
+            _LOGIN_FAILURES[address] = recent
+        else:
+            _LOGIN_FAILURES.pop(address, None)
+
+
+def address_failure_key(address: str) -> str:
+    """Bucket that also bounds password spraying across many usernames."""
+    return f"addr|{address}"
+
+
+OVERFLOW_FAILURE_KEY = "addr|__overflow__"
+
+
+def _throttle_keys(key: str, address: str | None) -> tuple[str, ...]:
+    return (key,) if address is None else (key, address_failure_key(address))
+
+
+def login_rate_limited(key: str, address: str | None = None) -> bool:
+    now = time.time()
+    _prune_login_failures(now)
+    for bucket in (*_throttle_keys(key, address), OVERFLOW_FAILURE_KEY):
+        # A slightly higher address limit avoids locking a second legitimate
+        # account on the same connection while still bounding spraying.
+        limit = LOGIN_MAX_FAILURES * 3 if bucket.startswith("addr|") else LOGIN_MAX_FAILURES
+        if len(_LOGIN_FAILURES.get(bucket, [])) >= limit:
+            return True
+    return False
+
+
+def note_login_failure(key: str, address: str | None = None) -> None:
+    now = time.time()
+    _prune_login_failures(now)
+    for bucket in _throttle_keys(key, address):
+        # Bound the map, but never evict an active lockout: a rotating attacker
+        # must not be able to clear a throttled account by filling the map.
+        if len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS and bucket not in _LOGIN_FAILURES:
+            # _prune_login_failures() already removed expired buckets, so any
+            # remaining bucket is an active lockout and must not be evicted.
+            # Fail closed instead: account for the attempt in a shared overflow
+            # bucket so a saturated map cannot turn the limiter off.
+            LOG.warning("Login failure map is full; recording failure in overflow bucket")
+            _LOGIN_FAILURES.setdefault(OVERFLOW_FAILURE_KEY, []).append(now)
+            return
+        _LOGIN_FAILURES.setdefault(bucket, []).append(now)
+
+
+def set_session_cookie(response: web.Response, request: web.Request, token: str) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=session_days() * 86_400,
+        httponly=True,
+        samesite="Lax",
+        # Secure by default: the public site is HTTPS even behind a proxy that
+        # forwards plain HTTP. Local HTTP development can opt out explicitly.
+        secure=os.getenv("AQI_COOKIE_INSECURE_LOCAL") != "1",
+        path="/",
+    )
+
+
+@web.middleware
+async def auth_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    """Protect the API while letting the public app shell render the login UI.
+
+    Static files and the SPA shell contain no private data. All ``/api/*``
+    routes except the auth handshake and ``/healthz`` require a valid session
+    cookie (or the legacy Basic-auth header for scripts and monitoring).
+    """
+    if not auth_enabled():
+        return await handler(request)
+    path = request.path
+    if path.startswith("/api/auth/"):
+        return await handler(request)
+    # Public surface is an explicit allowlist: the SPA shell and its hashed
+    # assets. Any other path (including future files placed in dist/) requires
+    # a session rather than being public by default.
+    public_shell = path in {
+        "/", "/login", "/insights", "/index.html", "/offline.html",
+        "/manifest.webmanifest", "/sw.js", "/favicon.svg",
+        "/icon-192.png", "/icon-512.png",
+        "/icon-maskable.svg", "/icon-maskable-512.png",
+    } or path.startswith("/assets/")
+    if public_shell:
+        return await handler(request)
+    protected = path.startswith("/api/") or path == "/healthz"
+    if not protected:
+        return web.json_response(
+            {"error": "auth_required", "message": "Sign in to continue."},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
+    session = current_session(request)
+    if not session:
+        return web.json_response(
+            {"error": "auth_required", "message": "Sign in to continue."},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
+    # Browsers attach the session cookie automatically, so every cookie-authenticated
+    # write needs an explicit same-origin check (SameSite alone is not enough).
+    # Browsers cache Basic credentials and attach them automatically, so a
+    # Basic-authenticated write is just as CSRF-exposed as a cookie write.
+    # Scripted clients can send a normal same-origin Origin header too.
+    if (
+        request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and not same_origin_request(request)
+    ):
+        return web.json_response(
+            {"error": "invalid_origin", "message": "Cross-site requests are not allowed."},
+            status=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    return await handler(request)
+
+
+async def handle_auth_status(request: web.Request) -> web.Response:
+    if not auth_enabled():
+        return web.json_response({
+            "auth_enabled": False,
+            "authenticated": True,
+            "user": None,
+            "expires_at": None,
+            "session_days": 0,
+        })
+    session = current_session(request)
+    return web.json_response({
+        "auth_enabled": True,
+        "authenticated": bool(session),
+        "user": session.get("sub") if session else None,
+        "expires_at": None if not session or session.get("basic") else session.get("exp"),
+        "session_days": session_days(),
+    })
+
+
+async def handle_auth_login(request: web.Request) -> web.Response:
+    if not same_origin_request(request):
+        return web.json_response(
+            {"error": "invalid_origin", "message": "Cross-site login is not allowed."},
+            status=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    if not auth_enabled():
+        return web.json_response({"ok": True, "authenticated": True, "user": None})
+    try:
+        body = await request.json()
+    except (ValueError, json.JSONDecodeError):
+        raise web.HTTPBadRequest(reason="Invalid JSON")
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(reason="Invalid JSON")
+    # Check and record the attempt without yielding to the event loop, so
+    # concurrent wrong-password posts cannot all slip past the limiter.
+    username = str(body.get("username") or "").strip()
+    password = str(body.get("password") or "")
+    address = client_address(request)
+    key = failure_key(address, username)
+    if login_rate_limited(key, address):
+        return web.json_response(
+            {"error": "rate_limited", "message": "Too many attempts. Try again in a few minutes."},
+            status=429,
+            headers={"Retry-After": str(LOGIN_WINDOW_SECONDS)},
+        )
+    if not credentials_match(username, password):
+        note_login_failure(key, address)
+        await asyncio.sleep(0.2)
+        return web.json_response(
+            {"error": "invalid_credentials", "message": "Incorrect username or password."},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
+    _LOGIN_FAILURES.pop(key, None)
+    token, expires_at = create_session_token(
+        username, version=session_version(request)
+    )
+    response = web.json_response({
+        "ok": True,
+        "authenticated": True,
+        "user": username,
+        "expires_at": expires_at,
+        "session_days": session_days(),
+    })
+    set_session_cookie(response, request, token)
+    return response
+
+
+async def handle_auth_logout(request: web.Request) -> web.Response:
+    # Logout is state-changing, so require a same-origin caller and a real
+    # session. This stops a cross-site form from clearing the cookie.
+    if not same_origin_request(request):
+        return web.json_response(
+            {"error": "invalid_origin", "message": "Cross-site logout is not allowed."},
+            status=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    if auth_enabled() and not current_session(request):
+        return web.json_response(
+            {"error": "auth_required", "message": "Sign in to continue."},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
+    session = current_session(request)
+    if session and session.get("basic"):
+        return web.json_response(
+            {"error": "basic_auth_cached", "message": "Saved browser sign-in details must be removed to sign out."},
+            status=409,
+            headers={"Cache-Control": "no-store"},
+        )
+    # Advance the revocation generation so the signed token is useless even if
+    # it was copied before the browser dropped the cookie. The increment is
+    # atomic so two concurrent sign-outs cannot roll each other back.
+    hub = request.app.get("hub")
+    store = getattr(hub, "store", None) if hub is not None else None
+    if store is None:
+        return web.json_response(
+            {"error": "storage_unavailable", "message": "Sign-out could not be saved; try again."},
+            status=503,
+            headers={"Cache-Control": "no-store"},
+        )
+    try:
+        version = store.increment_setting_int("session_version", 1)
+    except Exception:  # noqa: BLE001 - never claim success on a failed revocation
+        LOG.warning("Could not persist session revocation", exc_info=True)
+        return web.json_response(
+            {"error": "storage_unavailable", "message": "Sign-out could not be saved; try again."},
+            status=503,
+            headers={"Cache-Control": "no-store"},
+        )
+    request.app["session_version"] = version
+    response = web.json_response({"ok": True, "authenticated": False})
+    response.del_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+async def add_security_headers(request: web.Request, response: web.StreamResponse) -> None:
+    headers = response.headers
+    headers.setdefault("Content-Security-Policy", CSP)
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    headers.setdefault("X-Frame-Options", "DENY")
+    headers.setdefault("Referrer-Policy", "no-referrer")
+    headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    headers.setdefault(
+        "Permissions-Policy", "geolocation=(self), camera=(), microphone=()"
+    )
+    # Direct TLS or a trusted TLS-terminating proxy means the browser is on
+    # HTTPS. Plain-HTTP local/dev responses must not force clients to HTTPS.
+    if request_is_https(request):
+        headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+
+    path = request.path
+    if path.startswith("/api/") and path != "/api/stream":
+        headers["Cache-Control"] = "private, no-store"
+    elif path.startswith("/assets/"):
+        headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path == "/sw.js":
+        headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    elif path in ("/", "/index.html", "/insights", "/login", "/offline.html"):
+        headers["Cache-Control"] = "no-cache"
 
 
 async def write_sse(resp: web.StreamResponse, payload: dict[str, Any]) -> None:
@@ -608,7 +1145,9 @@ async def handle_history(request: web.Request) -> web.Response:
     hub: Hub = request.app["hub"]
     try:
         hours = min(max(float(request.query.get("hours", "24")), 0.02), 720)
-        limit = min(max(int(request.query.get("limit", "10000")), 1), 10000)
+        # 168 hours of one-minute readings is ~10,080 rows; allow a small
+        # margin so a 7-day fetch is not silently truncated at the newest end.
+        limit = min(max(int(request.query.get("limit", "10100")), 1), 10100)
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(reason="Invalid hours or limit")
     rows = hub.store.history(hours, limit)
@@ -709,6 +1248,11 @@ async def handle_export(request: web.Request) -> web.Response:
     )
 
 
+def stream_session_active(request: web.Request) -> bool:
+    """Long-lived streams must not outlive their session or its revocation."""
+    return not auth_enabled() or session_active(request)
+
+
 async def handle_stream(request: web.Request) -> web.StreamResponse:
     hub: Hub = request.app["hub"]
     resp = web.StreamResponse(headers={
@@ -716,15 +1260,33 @@ async def handle_stream(request: web.Request) -> web.StreamResponse:
         "Connection": "keep-alive", "X-Accel-Buffering": "no",
     })
     await resp.prepare(request)
+    # Sign-out may happen between middleware auth and this first snapshot.
+    if not stream_session_active(request):
+        await write_sse(resp, {"type": "session_expired"})
+        return resp
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=100)
     hub.subscribers.add(queue)
     try:
+        # Hub.snapshot() already has a top-level `latest` row, which is the
+        # shape useLive.absorb reads to compute readingAt and clear stale
+        # markers. Keep the snapshot fields at the top level.
         await write_sse(resp, {"type": "snapshot", **hub.snapshot()})
         while True:
+            # auth_middleware authenticates only when the stream is opened.
+            # Revalidate on every iteration (at least every 15 s) so sign-out
+            # revocation and token expiry also close streams already open.
+            if not stream_session_active(request):
+                await write_sse(resp, {"type": "session_expired"})
+                break
             try:
                 message = await asyncio.wait_for(queue.get(), timeout=15)
             except TimeoutError:
                 message = {"type": "ping", "ts": utc_iso()}
+            # The session may have been revoked while we waited on the queue;
+            # never deliver another private reading after that point.
+            if not stream_session_active(request):
+                await write_sse(resp, {"type": "session_expired"})
+                break
             await write_sse(resp, message)
     except (asyncio.CancelledError, ConnectionResetError, BrokenPipeError, OSError):
         pass
@@ -738,10 +1300,47 @@ async def handle_health(request: web.Request) -> web.Response:
     return web.json_response(health, status=200 if health["readings"] > 0 else 503)
 
 
+def ensure_session_secret(store: Store) -> None:
+    """Resolve a stable, high-entropy cookie signing key.
+
+    An explicit ``AQI_SESSION_SECRET`` wins. Otherwise a random key is created
+    once and stored in the database, so sessions survive container restarts
+    without ever deriving the key from the login password.
+    """
+    if os.getenv("AQI_SESSION_SECRET"):
+        return
+    secret = store.get_setting("session_secret")
+    if not isinstance(secret, str) or len(secret) < 32:
+        # Two workers starting against the same volume must agree on one key:
+        # claim it under a write lock and re-read before generating a new one.
+        with store.conn:
+            store.conn.execute("BEGIN IMMEDIATE")
+            row = store.conn.execute(
+                "SELECT value FROM settings WHERE key = 'session_secret'"
+            ).fetchone()
+            if row is not None:
+                try:
+                    candidate = json.loads(row[0])
+                except (json.JSONDecodeError, TypeError):
+                    candidate = None
+                if isinstance(candidate, str) and len(candidate) >= 32:
+                    secret = candidate
+            if not isinstance(secret, str) or len(secret) < 32:
+                secret = secrets.token_urlsafe(48)
+                store.set_setting("session_secret", secret)
+                LOG.info("Generated a persistent session signing key")
+    os.environ["AQI_SESSION_SECRET"] = secret
+
+
 async def on_startup(app: web.Application) -> None:
     store = Store(DB_PATH)
     hub = Hub(store)
     app["hub"] = hub
+    try:
+        app["session_version"] = int(store.get_setting("session_version", 0) or 0)
+    except (TypeError, ValueError):
+        app["session_version"] = 0
+    ensure_session_secret(store)
     stop = asyncio.Event()
     app["stop"] = stop
     app["outdoor_session"] = ClientSession(trust_env=True)
@@ -764,11 +1363,15 @@ async def on_cleanup(app: web.Application) -> None:
 
 
 def build_app() -> web.Application:
-    app = web.Application(middlewares=[basic_auth])
+    app = web.Application(middlewares=[auth_middleware])
+    app.on_response_prepare.append(add_security_headers)
     app.router.add_get("/", handle_index)
     app.router.add_get("/insights", handle_insights)
     app.router.add_get("/sw.js", handle_service_worker)
     app.router.add_get("/manifest.webmanifest", handle_manifest)
+    app.router.add_get("/api/auth/status", handle_auth_status)
+    app.router.add_post("/api/auth/login", handle_auth_login)
+    app.router.add_post("/api/auth/logout", handle_auth_logout)
     app.router.add_get("/api/latest", handle_latest)
     app.router.add_get("/api/history", handle_history)
     app.router.add_get("/api/outdoor", handle_outdoor)

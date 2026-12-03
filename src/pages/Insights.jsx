@@ -1,10 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getHistoryFull, getInsights, getLatest, getOutdoor } from '../lib/api'
-import { category, dateTimeLabel, fmtNum, heatColor, localHour, timeLabel } from '../lib/format'
+import { ageLabel, category, dateTimeLabel, fmtNum, heatColor, localHour, timeLabel } from '../lib/format'
+import { readCachedValue, writeCache } from '../lib/cache'
 import { useLive } from '../hooks/useLive'
+import { useNow } from '../hooks/useNow'
+import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import LineChart from '../components/LineChart'
 import LocationModal from '../components/LocationModal'
 import StatBento from '../components/StatBento'
+
+const INSIGHTS_CACHE = 'insights'
+// Keep the full 7-day window fetched by getHistoryFull() (one reading per
+// minute ≈ 10,080 rows) so the offline heat map still covers every hour it
+// claims to, and "Cleanest hour" is computed from the same window.
+const MAX_CACHED_ROWS = 10_100
 
 const HOURS = [6, 24, 168]
 
@@ -15,7 +24,14 @@ const Icon = ({ children }) => (
 )
 
 export default function Insights() {
-  const { latest: liveLatest, location: livePlace, outdoorCurrent: liveOutdoor, outdoorPulse, subscribe } = useLive()
+  const {
+    latest: liveLatest, location: livePlace, outdoorCurrent: liveOutdoor,
+    outdoorPulse, connection, lastUpdated, subscribe,
+  } = useLive()
+  const online = useOnlineStatus()
+  const now = useNow()
+  // A cold first load has no saved reading, so it must not claim to show one.
+  const cached = connection !== 'live' && Boolean(lastUpdated)
   const [insights, setInsights] = useState({})
   const [outdoor, setOutdoor] = useState(null)
   const [indoorRows, setIndoorRows] = useState([])
@@ -24,19 +40,42 @@ export default function Insights() {
   const [modalOpen, setModalOpen] = useState(false)
   const [localLatest, setLocalLatest] = useState(null)
   const [, forceTick] = useState(0)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const loadAll = useCallback(async () => {
     try {
       const [ins, out, hist, latest] = await Promise.all([
         getInsights(), getOutdoor(168), getHistoryFull(), getLatest(),
       ])
+      if (!mounted.current) return
       setInsights(ins)
       setOutdoor(out)
       setIndoorRows(hist.readings || [])
       setOutdoorRows(out.rows || [])
       if (latest.latest) setLocalLatest(latest.latest)
+      writeCache(INSIGHTS_CACHE, {
+        insights: ins,
+        outdoor: out,
+        indoorRows: (hist.readings || []).slice(-MAX_CACHED_ROWS),
+        outdoorRows: (out.rows || []).slice(-MAX_CACHED_ROWS),
+        latest: latest.latest || null,
+      })
     } catch (error) {
+      if (!mounted.current) return
       console.warn('load failed', error)
+      const cached = readCachedValue(INSIGHTS_CACHE)
+      if (cached) {
+        if (cached.insights) setInsights(cached.insights)
+        if (cached.outdoor) setOutdoor(cached.outdoor)
+        if (Array.isArray(cached.indoorRows)) setIndoorRows(cached.indoorRows)
+        if (Array.isArray(cached.outdoorRows)) setOutdoorRows(cached.outdoorRows)
+        if (cached.latest) setLocalLatest(cached.latest)
+      }
     }
   }, [])
 
@@ -80,9 +119,6 @@ export default function Insights() {
   const ind = insights.indoor_summary_24h || {}
   const out = insights.outdoor_summary_24h || {}
   const peak = insights.peak_24h
-  const best = (insights.hourly_pattern || [])
-    .filter((x) => x.avg_pm25 != null)
-    .reduce((a, b) => (!a || b.avg_pm25 < a.avg_pm25 ? b : a), null)
   const days = insights.first_reading_at
     ? Math.max(1, Math.ceil((Date.now() - new Date(insights.first_reading_at)) / 86_400_000))
     : null
@@ -129,6 +165,14 @@ export default function Insights() {
       outBuckets[h].sum += r.pm25
       outBuckets[h].n += 1
     })
+    const indoorAverages = inBuckets.map((b) => (b.n ? b.sum / b.n : null))
+    // Derive this from the same local-hour buckets the heat map draws, not
+    // from the server's hourly_pattern (which is bucketed in UTC and would
+    // disagree with the highlighted cell for non-UTC users).
+    const bestHour = indoorAverages.reduce(
+      (best, avg, h) => (avg != null && (best == null || avg < indoorAverages[best]) ? h : best),
+      null,
+    )
     const build = (buckets) => buckets.map((b, h) => {
       const avg = b.n ? b.sum / b.n : null
       return (
@@ -142,7 +186,7 @@ export default function Insights() {
         </div>
       )
     })
-    return { indoor: build(inBuckets), outdoor: build(outBuckets) }
+    return { indoor: build(inBuckets), outdoor: build(outBuckets), bestHour }
   }, [indoorRows, outdoorRows])
 
   const tableRows = useMemo(() => {
@@ -201,7 +245,8 @@ export default function Insights() {
     {
       label: 'Cleanest hour', colSpan: 2,
       icon: <Icon><path d="M12 3a9 9 0 1 0 9 9" /><path d="M12 7v5l3 2" /></Icon>,
-      value: best ? `${String(best.hour).padStart(2, '0')}:00` : '—',
+      value: heat.bestHour == null ? '—' : `${String(heat.bestHour).padStart(2, '0')}:00`,
+      note: 'Local time · matches the heat map',
     },
     {
       label: 'Total readings', colSpan: 2,
@@ -221,10 +266,24 @@ export default function Insights() {
         <div>
           <h2>Insights</h2>
           <div className="sub">Everything your purifier has recorded, compared with the air outside.</div>
+          {cached && (
+            <span className="cached-badge" title="Saved readings; the next successful connection refreshes them automatically.">
+              Cached · not live{lastUpdated ? ` · ${ageLabel(lastUpdated, now)}` : ''}
+            </span>
+          )}
         </div>
         <div className="head-actions">
-          <a className="btn" href="/api/export.csv">Export CSV</a>
-          <button className="btn primary" onClick={() => setModalOpen(true)}>Set location</button>
+          <a
+            className={`btn${online ? '' : ' is-disabled'}`}
+            href={online ? '/api/export.csv' : undefined}
+            aria-disabled={!online}
+            onClick={(event) => { if (!online) event.preventDefault() }}
+          >
+            Export CSV
+          </a>
+          <button className="btn primary" onClick={() => setModalOpen(true)}>
+            Set location
+          </button>
         </div>
       </div>
 
@@ -326,7 +385,7 @@ export default function Insights() {
         <div className="panel-head">
           <div>
             <h3 className="panel-title">Hourly pattern</h3>
-            <div className="panel-sub">Average PM2.5 by hour of day, across all recorded data</div>
+            <div className="panel-sub">Average PM2.5 by hour of day, across the last 7 days</div>
           </div>
         </div>
         <div className="heat-row"><div className="heat-label">Indoor</div><div className="heat-cells">{heat.indoor}</div></div>

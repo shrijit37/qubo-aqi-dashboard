@@ -7,6 +7,13 @@ RUN npm ci
 COPY index.html vite.config.js ./
 COPY public/ ./public/
 COPY src/ ./src/
+# Build args let Coolify identify the deployment in the footer. Both default to
+# empty so Vite can derive APP_ENV from the tracked branch and fall back to
+# CI-provided commit vars; an explicitly supplied APP_ENV/APP_COMMIT still wins.
+ARG APP_ENV=
+ARG APP_COMMIT=""
+ENV APP_ENV=$APP_ENV
+ENV APP_COMMIT=$APP_COMMIT
 RUN npm run build
 
 # ---- Stage 2: Python service serving the built app ----
@@ -26,7 +33,7 @@ RUN apt-get update \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py ./
+COPY app.py aqi_auth.py ./
 COPY --from=ui /ui/dist ./dist
 
 RUN mkdir -p /data

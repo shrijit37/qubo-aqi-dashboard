@@ -37,16 +37,13 @@ export default function ForecastCard() {
     return () => { active = false; controller.abort(); clearInterval(timer) }
   }, [])
 
-  // A location change publishes an explicit null forecast. Drop any cached
-  // REST fallback so the previous place's trend cannot reappear while live.
-  // The invalidation event matters even when the card was REST-only (live
-  // forecast already null), so listen for it directly instead of relying on a
-  // React state transition.
+  // Generic null-forecast handling: when the server explicitly clears the
+  // forecast, drop the REST fallback and its scores, and ignore any in-flight
+  // REST response issued before the clear. Listening for the event directly
+  // covers cards whose live forecast was already null.
   const invalidate = () => {
     generation.current += 1
     setRestForecast(null)
-    // Scores belong to the old location too; do not mix them with the new
-    // location's headline while waiting for the next REST poll.
     setAccuracy(null)
   }
   useEffect(() => subscribe((message) => {

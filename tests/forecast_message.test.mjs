@@ -53,6 +53,21 @@ test('the newest usable forecast wins, including the REST fallback', () => {
   assert.equal(selectForecast(unavailable, old), old)
 })
 
+test('an invalidated REST fallback cannot reappear after an unavailable SSE', () => {
+  // Mirrors ForecastCard's generation guard: a REST response issued before a
+  // location change is discarded, and an unavailable SSE must not revive it.
+  let rest = { ...base, available: true, at_minute: 100 }
+  let generation = 0
+  generation += 1 // location-change event
+  rest = null
+  const staleResponse = { ...base, available: true, at_minute: 100 }
+  const issuedGeneration = 0
+  if (issuedGeneration === generation) rest = staleResponse
+  const shown = selectForecast({ ...base, available: false, at_minute: 200 }, rest)
+  assert.equal(shown.available, false)
+  assert.match(forecastMessage(shown).headline, /Collecting trend data/)
+})
+
 test('no crossing falls back to a non-committal headline', () => {
   const message = forecastMessage({ ...base, improvement_status: 'none', improvement_min: null }, null)
   assert.match(message.headline, /little change expected/)

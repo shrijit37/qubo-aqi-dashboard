@@ -44,6 +44,10 @@ body {
   overscroll-behavior-y: none;
   overflow-x: hidden;
 }
+/* Links and buttons are app controls, not text: iOS must not show a
+   long-press link preview or callout on the tab bar/navigation. */
+a, button, .nav a { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+
 /* Explicitly keep normal text editing (including iOS copy callouts) in every
    form control; -webkit-touch-callout is inherited from body otherwise. */
 input, textarea, select, [contenteditable=""], [contenteditable="true"] {

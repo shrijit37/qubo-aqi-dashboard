@@ -7,18 +7,22 @@ import { useNow } from '../hooks/useNow'
 
 /** Shadow forecast: compares predictions with later readings, never controls. */
 export default function ForecastCard() {
-  const { forecast, connection } = useLive()
+  const { forecast, connection, subscribe } = useLive()
   const now = useNow()
   const [accuracy, setAccuracy] = useState(null)
   const [restForecast, setRestForecast] = useState(null)
+  // Bumped on invalidation so a REST request started before a location change
+  // cannot land afterwards and resurrect the old place's forecast.
+  const generation = useRef(0)
 
   useEffect(() => {
     let active = true
     const controller = new AbortController()
     const load = () => {
+      const issued = generation.current
       getForecast(controller.signal)
         .then((data) => {
-          if (!active) return
+          if (!active || issued !== generation.current) return
           setAccuracy(data?.accuracy || null)
           // An explicit null current means the server has invalidated the
           // forecast (for example after a location change).
@@ -34,10 +38,23 @@ export default function ForecastCard() {
 
   // A location change publishes an explicit null forecast. Drop any cached
   // REST fallback so the previous place's trend cannot reappear while live.
-  const hadForecast = useRef(false)
+  // The invalidation event matters even when the card was REST-only (live
+  // forecast already null), so listen for it directly instead of relying on a
+  // React state transition.
+  useEffect(() => subscribe((message) => {
+    if (message?.type === 'forecast' && message.forecast === null) {
+      generation.current += 1
+      setRestForecast(null)
+    }
+  }), [subscribe])
+
+  const previousForecast = useRef(forecast)
   useEffect(() => {
-    if (forecast !== null) hadForecast.current = true
-    else if (hadForecast.current) setRestForecast(null)
+    if (previousForecast.current !== null && forecast === null) {
+      generation.current += 1
+      setRestForecast(null)
+    }
+    previousForecast.current = forecast
   }, [forecast])
 
   // SSE normally supplies the newest forecast. REST is the fallback when the

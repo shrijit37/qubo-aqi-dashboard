@@ -11,7 +11,7 @@ import LocationModal from '../components/LocationModal'
 import StatBento from '../components/StatBento'
 
 const INSIGHTS_CACHE = 'insights'
-const MAX_CACHED_ROWS = 2000
+const MAX_CACHED_ROWS = 10_100
 
 const HOURS = [6, 24, 168]
 

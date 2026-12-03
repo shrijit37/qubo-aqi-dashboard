@@ -32,6 +32,12 @@ class SessionTokenTests(unittest.TestCase):
             payload = verify_session_token(token, now=1_061)
         self.assertIsNone(payload)
 
+    def test_sub_second_expiry_is_rejected(self):
+        with patch.dict(os.environ, CREDENTIALS, clear=True):
+            token, _ = create_session_token("alice", now=1_000.0, ttl=0.5)
+            self.assertIsNotNone(verify_session_token(token, now=1_000.1))
+            self.assertIsNone(verify_session_token(token, now=1_000.6))
+
     def test_tampered_token_is_rejected(self):
         with patch.dict(os.environ, CREDENTIALS, clear=True):
             token, _ = create_session_token("alice", now=1_000, ttl=60)

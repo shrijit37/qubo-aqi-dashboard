@@ -56,8 +56,12 @@ Production deploys are not cancelled once started.
 its own copy of `staging.yml`, so branch write access implies staging deploy
 capability by design. Production is deliberately different: `production.yml`
 declares `environment: production`, and its credentials are **environment
-secrets with different names** (`COOLIFY_PROD_TOKEN`, `COOLIFY_PROD_APP_UUID`)
-that no repository-level secret can override. The environment must have a
+secrets** (`COOLIFY_PROD_TOKEN`, `COOLIFY_PROD_APP_UUID`) that must exist only
+on the environment. `production.yml` does not reference the staging secret
+names. Environment secrets take precedence on a name collision, but GitHub
+does not hide repository secrets from an environment job: any repository-level
+copies of these names must be deleted or a missing environment secret could
+silently fall back to them. The environment must have a
 deployment branch policy limited to `master`, so editing a branch's workflow
 copy cannot reach production. Reviewers may be added for a manual approval
 gate, but that means each `master` push waits for approval instead of deploying
@@ -82,8 +86,7 @@ Never commit credential values. Configure:
   - `COOLIFY_PROD_TOKEN` — a production-only API token.
   - `COOLIFY_PROD_APP_UUID` — identifier of the production application.
 
-The production job never reads `COOLIFY_TOKEN` or any other repository secret,
-so there is no fallback to a staging-capable token. Configure a deployment
+The production job does not reference the staging secret names. Configure a deployment
 branch policy on the `production` environment that allows only `master`.
 Required reviewers are optional and add an approval step to every `master`
 push. A branch can edit its own workflow copy, but it

@@ -61,10 +61,15 @@ jobs:
             echo "::error::Refusing to deploy master to staging."
             exit 1
           fi
-          if ! printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
+          # Allow the characters Git permits in ref names, while rejecting
+          # the patterns git check-ref-format forbids (dotdot, //, edge /).
+          if ! printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9._/+@#%=-]+$'; then
             echo "::error::Invalid branch name: $branch"
             exit 1
           fi
+          case "$branch" in
+            *..*|*//*|/*|*/|*.lock) echo "::error::Invalid branch name: $branch"; exit 1 ;;
+          esac
 
           if [ "$EVENT" = "workflow_dispatch" ]; then
             # A dispatch runs at the ref the workflow was started from, so

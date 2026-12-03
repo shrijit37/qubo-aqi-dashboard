@@ -169,13 +169,15 @@ Configure these **repository secrets** for staging:
 | `COOLIFY_TOKEN` | Coolify API token with deploy access to the staging app |
 | `COOLIFY_APP_UUID` | UUID of the staging application in Coolify |
 
-Production credentials are **never repository secrets**: `production.yml` uses
-the protected `production` environment and reads only `COOLIFY_PROD_TOKEN` and
-`COOLIFY_PROD_APP_UUID` defined on that environment. There is no fallback to a
-repository-level token. Restrict the environment to `master` with a deployment
-branch policy allowing only `master`. Required reviewers are optional: if you
-enable them, each `master` push waits for an approval before deploying.
-See `DEPLOY.md`.
+Production credentials belong to the protected `production` environment:
+define `COOLIFY_PROD_TOKEN` and `COOLIFY_PROD_APP_UUID` there. `production.yml`
+does not reference the staging secret names. Environment secrets take
+precedence over same-named repository secrets, so **delete any repository-level
+`COOLIFY_PROD_TOKEN` / `COOLIFY_PROD_APP_UUID`** — otherwise a missing
+environment secret could silently resolve to the repository copy. Restrict the
+environment to `master` with a deployment branch policy allowing only `master`.
+Required reviewers are optional: if you enable them, each `master` push waits
+for an approval before deploying. See `DEPLOY.md`.
 
 The deployment API base URL is pinned to a trusted HTTPS host in the workflows;
 it is not a configurable variable, so the deploy token is never sent to a host

@@ -88,7 +88,8 @@ class DeployWorkflowTests(unittest.TestCase):
     def test_branch_guard_script_is_executed(self):
         script = self.step(self.staging, "Resolve target branch and commit")["run"]
         for branch, expected_rc in (
-            ("feature/ok", 0), ("master", 1), ("bad branch!", 1), ("", 1),
+            ("feature/ok", 0), ("feature/ok+fix@1", 0), ("release/1.0-rc#2", 0),
+            ("master", 1), ("bad branch!", 1), ("feature/../oops", 1), ("", 1),
         ):
             with self.subTest(branch=branch):
                 with tempfile.NamedTemporaryFile(mode="w+", delete=False) as out:

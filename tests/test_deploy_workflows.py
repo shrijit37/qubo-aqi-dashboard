@@ -115,7 +115,19 @@ class DeployWorkflowTests(unittest.TestCase):
         payload = next(s for s in steps if s["name"] == "Point Coolify production at the master commit")
         self.assertIn("git_commit_sha", payload["run"])
         self.assertIn("secrets.COOLIFY_PROD_APP_UUID", payload["env"]["COOLIFY_PROD_APP_UUID"])
+        self.assertIn("secrets.COOLIFY_PROD_TOKEN", payload["env"]["COOLIFY_PROD_TOKEN"])
         self.assertNotIn("secrets.COOLIFY_APP_UUID", str(payload))
+
+    def test_production_never_falls_back_to_repository_token(self):
+        for step in self.production["jobs"]["deploy"]["steps"]:
+            self.assertNotIn("secrets.COOLIFY_TOKEN", str(step))
+            self.assertNotIn("${COOLIFY_TOKEN", str(step))
+
+    def test_production_guard_script_exits_nonzero(self):
+        guard = self.step(self.production, "Refuse non-master refs")["run"]
+        result = subprocess.run(["bash", "-c", guard], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("only runs from master", result.stdout + result.stderr)
 
     def test_deployment_guide_is_present(self):
         guide = (ROOT / "DEPLOY.md").read_text()
@@ -123,6 +135,8 @@ class DeployWorkflowTests(unittest.TestCase):
             "COOLIFY_TOKEN",
             "COOLIFY_APP_UUID",
             "COOLIFY_PROD_APP_UUID",
+            "COOLIFY_PROD_TOKEN",
+            "deployment branch policy",
             "APP_ENV=staging",
             "merged pull requests",
             "Trust model",

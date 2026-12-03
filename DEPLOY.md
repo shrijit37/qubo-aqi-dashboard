@@ -42,22 +42,28 @@ is what makes a run deploy the exact commit that was pushed, rather than
 whatever the branch happens to point at when the build starts. On manual staging
 runs the workflow looks up the requested branch's HEAD through the GitHub API,
 because `GITHUB_SHA` otherwise points at the ref where the dispatch started.
+That resolved SHA is authoritative: the pinned `git_commit_sha` is what Coolify
+builds even if the branch advances before the build starts. Both workflows pass
+full 40-character SHAs, which the application-update API accepts.
 
 Runs are serialized per target: a newer staging push cancels older **queued or
-in-progress** staging runs so the newest branch head wins; production deploys
-are not cancelled once started.
+in-progress** staging runs, so the last run normally deploys the newest branch
+head. A deployment that already completed cannot be cancelled, so a short
+burst of commits may briefly show an older build before the final one lands.
+Production deploys are not cancelled once started.
 
 **Trust model:** staging secrets are repository secrets, and a branch can edit
 its own copy of `staging.yml`, so branch write access implies staging deploy
 capability by design. Production is deliberately different: `production.yml`
-declares `environment: production`, and its credentials must be defined as
-**environment secrets on that environment** (ideally a separate, production-only
-API token plus `COOLIFY_PROD_APP_UUID`), with required reviewers enabled. A
-branch workflow cannot read another environment's secrets without that
-environment's approval. Remove any repository-level `COOLIFY_PROD_APP_UUID`
-after the environment secrets are in place; otherwise a branch could still
-reach the production application. The event split alone is not a privilege
-boundary — the environment is.
+declares `environment: production`, and its credentials are **environment
+secrets with different names** (`COOLIFY_PROD_TOKEN`, `COOLIFY_PROD_APP_UUID`)
+that no repository-level secret can override. The environment must have a
+deployment branch policy limited to `master` and required reviewers, so editing
+a branch's workflow copy cannot reach production. The event split alone is not
+a privilege boundary — the environment configuration is. Note that a manual
+dispatch from a non-master ref reaches environment approval before the
+`Refuse non-master refs` step fails; this is noisy but cannot deploy because
+the branch policy rejects the ref.
 
 **Important:** for push events GitHub reads the workflow definition from the
 pushed branch itself. Every branch that should drive staging must therefore
@@ -70,14 +76,16 @@ Never commit credential values. Configure:
 - **Repository secrets** (used by `staging.yml`):
   - `COOLIFY_TOKEN` — an API token with deploy access to the staging app.
   - `COOLIFY_APP_UUID` — identifier of the staging application.
-- **`production` environment secrets** (used by `production.yml`):
+- **`production` environment secrets** (used only by `production.yml`):
+  - `COOLIFY_PROD_TOKEN` — a production-only API token.
   - `COOLIFY_PROD_APP_UUID` — identifier of the production application.
-  - `COOLIFY_TOKEN` — preferably a separate production-only token; environment
-    secrets override repository secrets of the same name in that job.
 
-Enable required reviewers on the `production` environment so a branch writer
-cannot deploy production without approval, and remove any repository-level
-`COOLIFY_PROD_APP_UUID`.
+The production job never reads `COOLIFY_TOKEN` or any other repository secret,
+so there is no fallback to a staging-capable token. Configure a deployment
+branch policy on the `production` environment that allows only `master`, and
+enable required reviewers. A branch can edit its own workflow copy, but it
+cannot bypass the environment's branch policy or its secrets. Remove any old
+repository-level `COOLIFY_PROD_APP_UUID`; it is no longer used.
 
 The deployment API base URL is pinned to the trusted HTTPS host in both
 workflows. It is deliberately not configurable through a repository variable:

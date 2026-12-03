@@ -47,19 +47,19 @@ jobs:
         env:
           PRODUCTION_BRANCH: ${{ steps.target.outputs.branch }}
           PRODUCTION_SHA: ${{ steps.target.outputs.sha }}
-          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          COOLIFY_PROD_TOKEN: ${{ secrets.COOLIFY_PROD_TOKEN }}
           COOLIFY_PROD_APP_UUID: ${{ secrets.COOLIFY_PROD_APP_UUID }}
           COOLIFY_BASE_URL: https://coolify.shrijit.tech
         run: |
           set -euo pipefail
-          if [ -z "${COOLIFY_TOKEN:-}" ] || [ -z "${COOLIFY_PROD_APP_UUID:-}" ]; then
-            echo "::error::COOLIFY_TOKEN and COOLIFY_PROD_APP_UUID repository secrets are required."
+          if [ -z "${COOLIFY_PROD_TOKEN:-}" ] || [ -z "${COOLIFY_PROD_APP_UUID:-}" ]; then
+            echo "::error::COOLIFY_PROD_TOKEN and COOLIFY_PROD_APP_UUID production environment secrets are required."
             exit 1
           fi
           payload="$(jq -n --arg branch "$PRODUCTION_BRANCH" --arg sha "$PRODUCTION_SHA" \
             '{git_branch: $branch, git_commit_sha: $sha}')"
           curl -fsS -X PATCH \
-            -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
+            -H "Authorization: Bearer ${COOLIFY_PROD_TOKEN}" \
             -H "Content-Type: application/json" \
             --data "$payload" \
             "${COOLIFY_BASE_URL}/api/v1/applications/${COOLIFY_PROD_APP_UUID}" >/dev/null
@@ -68,12 +68,12 @@ jobs:
         env:
           PRODUCTION_BRANCH: ${{ steps.target.outputs.branch }}
           PRODUCTION_SHA: ${{ steps.target.outputs.sha }}
-          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          COOLIFY_PROD_TOKEN: ${{ secrets.COOLIFY_PROD_TOKEN }}
           COOLIFY_PROD_APP_UUID: ${{ secrets.COOLIFY_PROD_APP_UUID }}
           COOLIFY_BASE_URL: https://coolify.shrijit.tech
         run: |
           set -euo pipefail
           curl -fsS -X POST \
-            -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
+            -H "Authorization: Bearer ${COOLIFY_PROD_TOKEN}" \
             "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_PROD_APP_UUID}&force=true" >/dev/null
           echo "::notice::Production deploy queued from ${PRODUCTION_BRANCH} (${PRODUCTION_SHA})."

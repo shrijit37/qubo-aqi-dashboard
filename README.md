@@ -162,17 +162,18 @@ render as `Production build`. In Coolify enable **Advanced → Build → Source
 commit availability** so `SOURCE_COMMIT` reaches the build; otherwise pass
 `APP_COMMIT` as a build arg. Production builds say `Production build`.
 
-Configure the workflows with these repository secrets:
+Configure these **repository secrets** for staging:
 
 | Secret | Value |
 |---|---|
-| `COOLIFY_TOKEN` | Coolify API token with deploy access for staging |
+| `COOLIFY_TOKEN` | Coolify API token with deploy access to the staging app |
 | `COOLIFY_APP_UUID` | UUID of the staging application in Coolify |
 
-Production credentials are **not** repository secrets: `production.yml` uses
-the protected `production` environment. Define `COOLIFY_PROD_APP_UUID` (and,
-preferably, a separate production-only `COOLIFY_TOKEN`) as secrets on that
-environment and enable required reviewers there. See `DEPLOY.md`.
+Production credentials are **never repository secrets**: `production.yml` uses
+the protected `production` environment and reads only `COOLIFY_PROD_TOKEN` and
+`COOLIFY_PROD_APP_UUID` defined on that environment. There is no fallback to a
+repository-level token. Restrict the environment to `master` with a deployment
+branch policy and enable required reviewers. See `DEPLOY.md`.
 
 The deployment API base URL is pinned to a trusted HTTPS host in the workflows;
 it is not a configurable variable, so the deploy token is never sent to a host

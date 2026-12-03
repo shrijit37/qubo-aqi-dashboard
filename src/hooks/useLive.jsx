@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { getAuthStatus, getLatest, notifySessionExpired, onUnauthorized } from '../lib/api'
 import { readCachedValue, writeCache } from '../lib/cache'
+import { setLiveReactivator } from '../lib/liveActivation'
 
 const LiveContext = createContext(null)
 const SNAPSHOT_KEY = 'snapshot'
@@ -185,6 +186,14 @@ export function LiveProvider({ children }) {
   const subscribe = useCallback((listener) => {
     listeners.current.add(listener)
     return () => listeners.current.delete(listener)
+  }, [])
+
+  // A 401 deactivates the cache so a sign-out cannot repopulate it. Signing
+  // back in must re-enable it, otherwise new readings never reach Storage and
+  // the freshness timer keeps claiming a connection that is actually live.
+  useEffect(() => {
+    setLiveReactivator(() => { active.current = true })
+    return () => setLiveReactivator(null)
   }, [])
 
   const value = useMemo(

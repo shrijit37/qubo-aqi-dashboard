@@ -91,6 +91,12 @@ def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
     return tuple(networks)
 
 
+ALLOWED_ORIGINS = tuple(
+    value.strip().lower()
+    for value in os.getenv("AQI_ALLOWED_ORIGINS", "").split(",")
+    if value.strip()
+)
+
 TRUSTED_PROXIES = _trusted_proxy_networks()
 if not TRUSTED_PROXIES:
     LOG.warning(
@@ -309,6 +315,25 @@ class Store:
             (key, json.dumps(value), utc_iso()),
         )
         self.conn.commit()
+
+    def increment_setting_int(self, key: str, amount: int = 1) -> int:
+        """Atomically bump an integer setting and return the committed value."""
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            row = self.conn.execute(
+                "SELECT value FROM settings WHERE key = ?", (key,)
+            ).fetchone()
+            try:
+                current = int(json.loads(row[0])) if row is not None else 0
+            except (json.JSONDecodeError, TypeError, ValueError):
+                current = 0
+            value = current + amount
+            self.conn.execute(
+                "INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                (key, json.dumps(value), utc_iso()),
+            )
+        return value
 
     def location(self) -> dict[str, Any] | None:
         return self.get_setting("location")
@@ -653,11 +678,7 @@ def same_origin_request(request: web.Request) -> bool:
         return False
     # An explicit canonical origin list wins when configured (TLS proxy,
     # custom public hostname); otherwise compare against the normalized Host.
-    allowed = [
-        value.strip().lower()
-        for value in os.getenv("AQI_ALLOWED_ORIGINS", "").split(",")
-        if value.strip()
-    ]
+    allowed = ALLOWED_ORIGINS
     def effective_port(value: str, scheme: str) -> str:
         try:
             port = urlsplit(value).port
@@ -963,10 +984,16 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
             status=401,
             headers={"Cache-Control": "no-store"},
         )
+    session = current_session(request)
+    if session and session.get("basic"):
+        return web.json_response(
+            {"error": "basic_auth_cached", "message": "Saved browser sign-in details must be removed to sign out."},
+            status=409,
+            headers={"Cache-Control": "no-store"},
+        )
     # Advance the revocation generation so the signed token is useless even if
-    # it was copied before the browser dropped the cookie. Persist *first*:
-    # reporting success with only an in-memory generation would make the copied
-    # cookie valid again after a restart.
+    # it was copied before the browser dropped the cookie. The increment is
+    # atomic so two concurrent sign-outs cannot roll each other back.
     hub = request.app.get("hub")
     store = getattr(hub, "store", None) if hub is not None else None
     if store is None:
@@ -975,9 +1002,8 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
             status=503,
             headers={"Cache-Control": "no-store"},
         )
-    version = session_version(request) + 1
     try:
-        store.set_setting("session_version", version)
+        version = store.increment_setting_int("session_version", 1)
     except Exception:  # noqa: BLE001 - never claim success on a failed revocation
         LOG.warning("Could not persist session revocation", exc_info=True)
         return web.json_response(
@@ -1185,6 +1211,10 @@ async def handle_stream(request: web.Request) -> web.StreamResponse:
         "Connection": "keep-alive", "X-Accel-Buffering": "no",
     })
     await resp.prepare(request)
+    # Sign-out may happen between middleware auth and this first snapshot.
+    if not stream_session_active(request):
+        await write_sse(resp, {"type": "session_expired"})
+        return resp
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=100)
     hub.subscribers.add(queue)
     try:

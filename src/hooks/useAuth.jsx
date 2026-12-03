@@ -7,6 +7,7 @@ import {
   onUnauthorized,
 } from '../lib/api'
 import { clearAppCache, readCachedValue, writeCache } from '../lib/cache'
+import { reactivateLive } from '../lib/liveActivation'
 
 const AuthContext = createContext(null)
 const AUTH_CACHE_KEY = 'auth'
@@ -98,6 +99,9 @@ export function AuthProvider({ children }) {
 
   const login = useCallback(async (username, password) => {
     const data = await loginRequest(username, password)
+    // A previous 401 deactivated the live cache; a successful sign-in is a
+    // fresh session and must let cache writes resume.
+    reactivateLive()
     persist({
       loading: false,
       authenticated: true,

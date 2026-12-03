@@ -57,6 +57,10 @@ class MemoryStore:
     def set_setting(self, key, value):
         self.values[key] = value
 
+    def increment_setting_int(self, key, amount=1):
+        self.values[key] = int(self.values.get(key, 0) or 0) + amount
+        return self.values[key]
+
 
 class AuthApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -155,7 +159,7 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
             json={"username": "alice", "password": "correct horse"},
             headers={"Origin": self.origin},
         )
-        with patch.object(self.hub.store, "set_setting", side_effect=OSError("disk full")):
+        with patch.object(self.hub.store, "increment_setting_int", side_effect=OSError("disk full")):
             response = await self.client.post(
                 "/api/auth/logout", headers={"Origin": self.origin}
             )
@@ -502,6 +506,15 @@ class ClientAddressTests(unittest.TestCase):
         with patch.object(dashboard, "TRUSTED_PROXIES", proxies):
             request = self.Request("10.0.0.2", "203.0.113.9, 198.51.100.4, 172.18.0.1")
             self.assertEqual(dashboard.client_address(request), "198.51.100.4")
+
+
+class SessionVersionTests(unittest.TestCase):
+    def test_atomic_increment_does_not_lose_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = dashboard.Store(Path(tmp) / "aqi.sqlite3")
+            results = [store.increment_setting_int("session_version", 1) for _ in range(8)]
+            self.assertEqual(sorted(results), list(range(1, 9)))
+            self.assertEqual(store.get_setting("session_version", 0), 8)
 
 
 class LoginFailureMapTests(unittest.TestCase):

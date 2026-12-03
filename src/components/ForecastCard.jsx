@@ -50,7 +50,10 @@ export default function ForecastCard() {
     setAccuracy(null)
   }
   useEffect(() => subscribe((message) => {
-    if (message?.type === 'forecast' && message.forecast === null) invalidate()
+    if (message?.type !== 'forecast') return
+    if (message.forecast === null) invalidate()
+    // A newly computed, available forecast supersedes any earlier invalidation.
+    else if (message.forecast?.available) setRestInvalidated(false)
   }), [subscribe])
 
   // Only a real non-null → null transition is an invalidation. On a fresh
@@ -59,6 +62,7 @@ export default function ForecastCard() {
   const previousForecast = useRef(forecast)
   useEffect(() => {
     if (previousForecast.current !== null && forecast === null) invalidate()
+    else if (forecast?.available) setRestInvalidated(false)
     previousForecast.current = forecast
   }, [forecast])
 

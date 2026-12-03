@@ -72,6 +72,8 @@ test('an unavailable SSE with no REST shows the collecting state', () => {
 test('an applied REST null clears a still-available SSE forecast', () => {
   const sse = { ...base, available: true, at_minute: 300 }
   assert.equal(selectForecast(sse, null, true), null)
+  // A fresh forecast arriving after the clear is no longer invalidated.
+  assert.equal(selectForecast(sse, null, false), sse)
 })
 
 test('selectForecast always returns a value, never undefined', () => {

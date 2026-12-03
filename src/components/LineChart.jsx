@@ -104,20 +104,22 @@ export default function LineChart({
             </g>
           )
         })}
-        {hasRightAxis && [0, 0.5, 1].map((f) => {
-          const gy = T + ih - f * ih
-          const value = yMinRight + f * (yMaxRight - yMinRight)
-          return (
-            <text
-              key={`right-${f}`}
-              className="axis right-axis"
-              x={W - plotRight + 6}
-              y={gy + 4}
-            >
-              {Math.round(value)}{rightLabel ? ` ${rightLabel}` : ''}
-            </text>
-          )
-        })}
+        {/* Right-axis labels use the exact mapping the right-side series use:
+            the top of the plot is yMaxRight, the bottom is yMinRight. */}
+        {hasRightAxis && [
+          { value: yMaxRight, y: T },
+          { value: (yMinRight + yMaxRight) / 2, y: T + ih / 2 },
+          { value: yMinRight, y: T + ih },
+        ].map((tick) => (
+          <text
+            key={`right-${tick.value}`}
+            className="axis right-axis"
+            x={W - plotRight + 6}
+            y={tick.y + 4}
+          >
+            {Math.round(tick.value)}{rightLabel ? ` ${rightLabel}` : ''}
+          </text>
+        ))}
 
         {visibleMarkers.map((m) => (
           <g key={`${m.label}-${m.t}`}>

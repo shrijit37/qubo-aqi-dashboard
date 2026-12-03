@@ -605,6 +605,7 @@ async def _refresh_cams(hub: Hub, session: web.ClientSession, loc: dict[str, Any
             "pm10": current.get("pm10"), "time": current.get("time"), "fetched_at": utc_iso(),
         })
     hub.status["outdoor_last_fetch"] = utc_iso()
+    hub.status.pop("outdoor_error", None)  # a later success clears a past failure
     LOG.info("Outdoor data refreshed for %s", loc.get("name"))
 
 

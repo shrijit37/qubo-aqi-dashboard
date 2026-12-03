@@ -7,7 +7,6 @@ import {
   onUnauthorized,
 } from '../lib/api'
 import { clearAppCache, readCachedValue, writeCache } from '../lib/cache'
-import { reactivateLive } from '../lib/liveActivation'
 
 const AuthContext = createContext(null)
 const AUTH_CACHE_KEY = 'auth'
@@ -40,7 +39,7 @@ export function AuthProvider({ children }) {
     writeCache(AUTH_CACHE_KEY, next)
   }, [])
 
-  const refresh = useCallback(async (forceSignedOut = false) => {
+  const refresh = useCallback(async () => {
     try {
       const data = await getAuthStatus()
       // An authoritative "not signed in" (expired or revoked session) must not
@@ -67,22 +66,8 @@ export function AuthProvider({ children }) {
         })
         return
       }
-      // A network failure must never sign the user out on an ordinary
-      // bootstrap check. When a real 401 triggered this refresh, however, the
-      // server already rejected the session: fail closed even if the recheck
-      // cannot reach the server.
-      if (forceSignedOut) {
-        clearAppCache()
-        persist({
-          loading: false,
-          authenticated: false,
-          authEnabled: true,
-          user: null,
-          expiresAt: null,
-          sessionDays: null,
-        })
-        return
-      }
+      // A network failure must never sign the user out. Keep the last known
+      // authenticated state and let the offline banner explain what happened.
       setState((current) => ({ ...current, loading: false }))
     }
   }, [persist])
@@ -91,11 +76,14 @@ export function AuthProvider({ children }) {
     refresh()
     const unsubscribe = onUnauthorized(() => {
       clearAppCache()
-      // A 401/SSE expiry is not a fresh status payload. Defer to the same
-      // normalization refresh() uses so a bootstrap status result is not
-      // overwritten with blank user/session metadata. A 401 is authoritative,
-      // so a failed status recheck must still end on the login screen.
-      refresh(true)
+      setState({
+        loading: false,
+        authenticated: false,
+        authEnabled: true,
+        user: null,
+        expiresAt: null,
+        sessionDays: null,
+      })
     })
     const revalidate = () => {
       if (navigator.onLine) refresh()
@@ -114,9 +102,6 @@ export function AuthProvider({ children }) {
 
   const login = useCallback(async (username, password) => {
     const data = await loginRequest(username, password)
-    // A previous 401 deactivated the live cache; a successful sign-in is a
-    // fresh session and must let cache writes resume.
-    reactivateLive()
     persist({
       loading: false,
       authenticated: true,
@@ -132,23 +117,9 @@ export function AuthProvider({ children }) {
     try {
       await logoutRequest()
     } catch (error) {
+      // A 401 means the session is already gone, so clearing locally is safe.
       // A network failure must not pretend the HttpOnly cookie was revoked.
       if (!(error instanceof AuthError)) throw error
-      // 409 is the server's explicit "Basic credentials are cached" signal:
-      // signing out cannot revoke them, so tell the user instead of clearing
-      // local state and claiming success. A 401 is an ordinary expired/missing
-      // session and flows through the shared unauthorized handling.
-      if (error.status === 409) {
-        throw new AuthError(
-          'Saved browser sign-in details may still restore access. Remove this site’s saved password, then sign out again.',
-          error.status,
-          error.body,
-        )
-      }
-      // 503 (failed revocation persistence) and 403 (rejected origin) mean
-      // the cookie is still live. Only an already-absent 401 may be treated as
-      // a successful sign-out; everything else must surface to the caller.
-      if (error.status !== 401) throw error
     }
     clearAppCache()
     setState({

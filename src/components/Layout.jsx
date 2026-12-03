@@ -7,9 +7,6 @@ import { useLive } from '../hooks/useLive'
 import { useStandalone } from '../hooks/useStandalone'
 import { band, category, isLive, statusText } from '../lib/format'
 
-const BUILD_COMMIT = __APP_COMMIT__
-const BUILD_ENV = __APP_ENV__
-
 function Brand() {
   return (
     <Link to="/" className="brand" aria-label="Air Quality dashboard">
@@ -183,19 +180,7 @@ export default function Layout({ children }) {
         </main>
 
         <footer className="site-footer">
-          <span>Live over MQTT · stored in SQLite · works offline as an installed app</span>
-          <span className="build-identity">
-            {BUILD_ENV === 'staging' ? 'Staging build' : 'Production build'} · <a
-              href={/^[0-9a-f]{7,40}$/i.test(BUILD_COMMIT)
-                ? `https://github.com/shrijit37/qubo-aqi-dashboard/commit/${encodeURIComponent(BUILD_COMMIT)}`
-                : undefined}
-              target="_blank"
-              rel="noreferrer"
-              title={BUILD_COMMIT}
-            >
-              {BUILD_COMMIT === 'unknown' ? 'Commit unavailable' : BUILD_COMMIT.slice(0, 7)}
-            </a>
-          </span>
+          Live over MQTT · stored in SQLite · works offline as an installed app
         </footer>
       </div>
     </div>

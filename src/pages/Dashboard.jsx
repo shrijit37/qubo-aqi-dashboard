@@ -24,9 +24,7 @@ export default function Dashboard() {
     connection, lastUpdated, subscribe,
   } = useLive()
   const now = useNow()
-  // A cold first load has no reading yet, so it must not claim to be showing
-  // cached data. Only stale *existing* readings get the cached marker.
-  const cached = connection !== 'live' && Boolean(lastUpdated)
+  const cached = connection !== 'live'
   const [history, setHistory] = useState([])
   const [windowHours, setWindowHours] = useState(6)
   const [localLatest, setLocalLatest] = useState(null)
@@ -34,10 +32,6 @@ export default function Dashboard() {
   const [, forceTick] = useState(0)
   const mounted = useRef(true)
   const cachePayload = useRef(null)
-  // The key whose rows are actually in `history`. Until a fetch (or cached
-  // fallback) for the selected window completes, do not persist old rows under
-  // the new key.
-  const [loadedKey, setLoadedKey] = useState(null)
 
   const cacheKey = `history:${windowHours}`
 
@@ -53,7 +47,6 @@ export default function Dashboard() {
       if (latest.latest) setLocalLatest(latest.latest)
       if (latest.summary_24h) setLocalSummary(latest.summary_24h)
       setHistory(hist.readings || [])
-      setLoadedKey(cacheKey)
     } catch (error) {
       if (!mounted.current) return
       console.warn('poll failed', error)
@@ -62,12 +55,6 @@ export default function Dashboard() {
         if (cached.latest) setLocalLatest(cached.latest)
         if (cached.summary) setLocalSummary(cached.summary)
         if (Array.isArray(cached.readings)) setHistory(cached.readings)
-        setLoadedKey(cacheKey)
-      } else {
-        // No rows for the selected window: never show the previous window's
-        // data under a new tab, and never persist it under the new key.
-        setHistory([])
-        setLoadedKey(null)
       }
     }
   }, [windowHours, cacheKey])
@@ -92,22 +79,19 @@ export default function Dashboard() {
 
   const persistHistory = useCallback(() => {
     const payload = cachePayload.current
-    if (
-      !mounted.current || !payload || !payload.readings.length
-      || payload.cacheKey !== loadedKey
-    ) return
+    if (!mounted.current || !payload || !payload.readings.length) return
     writeCache(payload.cacheKey, {
       readings: payload.readings.slice(-MAX_CACHED_ROWS),
       latest: payload.latest,
       summary: payload.summary,
     })
-  }, [loadedKey])
+  }, [])
 
   useEffect(() => {
-    if (!history.length || loadedKey !== cacheKey) return undefined
+    if (!history.length) return undefined
     const timer = setTimeout(persistHistory, 2000)
     return () => clearTimeout(timer)
-  }, [history, localLatest, localSummary, cacheKey, loadedKey, persistHistory])
+  }, [history, localLatest, localSummary, cacheKey, persistHistory])
 
   useEffect(() => {
     window.addEventListener('pagehide', persistHistory)

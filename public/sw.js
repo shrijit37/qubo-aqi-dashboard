@@ -18,61 +18,41 @@ const bypass = (request, url) => (
 
 const isAsset = (url) => url.pathname.startsWith('/assets/')
 const isImage = (url) => /\.(png|jpe?g|gif|webp|svg|ico)$/i.test(url.pathname)
-// Only known public shell files may enter Cache Storage. New private routes
-// must be opted in explicitly rather than picked up by a catch-all branch.
-const isShell = (url) => (
-  url.pathname === '/' ||
-  url.pathname === '/offline.html' ||
-  url.pathname === '/manifest.webmanifest' ||
-  isImage(url)
-)
 
-// Runtime writes are part of the network promise, which is registered with
-// event.waitUntil() synchronously before any await. A worker can be terminated
-// as soon as respondWith settles, so a write started later would be lost.
-const write = (key, response) => caches.open(CACHE)
-  .then((cache) => cache.put(key, response.clone()))
-
-function cacheFirst(request, event) {
-  const network = fetch(request).then(async (response) => {
-    if (response.ok) await write(request, response)
-    return response
-  })
-  event.waitUntil(network)
-  return caches.match(request).then((cached) => cached || network)
+async function cacheFirst(request) {
+  const cached = await caches.match(request)
+  if (cached) return cached
+  const response = await fetch(request)
+  if (response.ok) {
+    const cache = await caches.open(CACHE)
+    cache.put(request, response.clone())
+  }
+  return response
 }
 
-function staleWhileRevalidate(request, event) {
+async function staleWhileRevalidate(request) {
+  const cached = await caches.match(request)
   const network = fetch(request)
-    .then(async (response) => {
-      if (response.ok) await write(request, response)
-      return response
-    })
-    .catch(() => null)
-  event.waitUntil(network)
-  return caches.match(request).then(
-    (cached) => cached || network || new Response('', { status: 504 }),
-  )
-}
-
-function navigationResponse(request, event) {
-  const network = fetch(request)
-    .then(async (response) => {
-      // Only SPA routes share the cached shell; other public documents must
-      // never replace the offline fallback at '/'.
-      if (response.ok && (new URL(request.url).pathname === '/' || new URL(request.url).pathname === '/insights')) {
-        await write('/', response)
+    .then((response) => {
+      if (response.ok) {
+        caches.open(CACHE).then((cache) => cache.put(request, response.clone()))
       }
       return response
     })
     .catch(() => null)
-  event.waitUntil(network)
+  return cached || (await network) || new Response('', { status: 504 })
+}
+
+async function navigationResponse(request) {
+  const network = fetch(request).catch(() => null)
   const timeout = new Promise((resolve) => setTimeout(() => resolve(null), NAVIGATION_TIMEOUT_MS))
-  return Promise.race([network, timeout]).then((response) => (
-    response && response.ok
-      ? response
-      : caches.match('/').then((cached) => cached || caches.match(OFFLINE_URL))
-  ))
+  const response = await Promise.race([network, timeout])
+  if (response && response.ok) {
+    const copy = response.clone()
+    caches.open(CACHE).then((cache) => cache.put('/', copy))
+    return response
+  }
+  return (await caches.match('/')) || (await caches.match(OFFLINE_URL)) || Response.error()
 }
 
 self.addEventListener('install', (event) => {
@@ -126,17 +106,20 @@ self.addEventListener('fetch', (event) => {
   if (bypass(request, url)) return
 
   if (request.mode === 'navigate') {
-    event.respondWith(navigationResponse(request, event))
+    event.respondWith(navigationResponse(request))
     return
   }
 
   if (isAsset(url)) {
-    event.respondWith(cacheFirst(request, event))
+    event.respondWith(cacheFirst(request))
     return
   }
 
-  if (isShell(url)) {
-    event.respondWith(staleWhileRevalidate(request, event))
+  if (isImage(url)) {
+    event.respondWith(staleWhileRevalidate(request))
+    return
   }
-  // Everything else goes straight to the network and is never persisted.
+
+  // Manifest, offline page, and other same-origin shell files.
+  event.respondWith(staleWhileRevalidate(request))
 })

@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { getAuthStatus, getLatest, notifySessionExpired, onUnauthorized } from '../lib/api'
+import { getAuthStatus, getLatest, notifySessionExpired } from '../lib/api'
 import { readCachedValue, writeCache } from '../lib/cache'
-import { setLiveReactivator } from '../lib/liveActivation'
 
 const LiveContext = createContext(null)
 const SNAPSHOT_KEY = 'snapshot'
@@ -71,54 +70,25 @@ export function LiveProvider({ children }) {
       if (nextOutdoor) { setOutdoorCurrent(nextOutdoor); patch.outdoorCurrent = nextOutdoor }
     }
 
-    // Only a real reading event (or the initial /api/latest fetch) is a new
-    // sample. A `state` poll re-sends the *same* row with a fresh status, so it
-    // must not refresh the reading timestamp or change connection freshness.
-    const isReading = data.type === 'reading' || data.type === 'snapshot'
-      || (!data.type && Boolean(data.latest))
-    if (isReading && data.data) {
+    if ((data.type === 'reading' || data.type === 'state') && data.data) {
       setLatest(data.data)
       patch.latest = data.data
     }
     if (data.type === 'outdoor') setOutdoorPulse((value) => value + 1)
 
-    if (Object.keys(patch).length) {
-      const stamp = isReading ? readingTime(data) : null
-      if (isReading && stamp != null) {
-        const fresh = Date.now() - stamp <= STALE_READING_MS
-        // A buffered SSE frame or a late fetch must not claim a live
-        // connection while the device is offline.
-        const online = typeof navigator === 'undefined' || navigator.onLine
-        setConnection((current) => (
-          fresh && online ? 'live' : current === 'live' ? 'reconnecting' : current
-        ))
-      }
-      commit(patch, stamp)
+    // Only a *fresh* real reading may claim a live connection. Opening the
+    // stream, receiving keepalives, or replaying an old snapshot/state must not
+    // hide the cached-data markers while the readings themselves are stale.
+    const stamp = readingTime(data)
+    if (patch.latest) {
+      const fresh = stamp != null && Date.now() - stamp <= STALE_READING_MS
+      setConnection((current) => (fresh ? 'live' : current === 'live' ? 'reconnecting' : current))
     }
+    if (Object.keys(patch).length) commit(patch, stamp)
     listeners.current.forEach((listener) => {
       try { listener(data) } catch { /* a listener must not break the stream */ }
     })
   }, [commit])
-
-  // A quiet stream is not a live reading. Age the cached data on a timer too,
-  // so the badges and top bar stop claiming Live even if no SSE packet arrives.
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (!lastUpdated || Date.now() - lastUpdated > STALE_READING_MS) {
-        setConnection((current) => (current === 'live' ? 'reconnecting' : current))
-      }
-    }, 15_000)
-    return () => clearInterval(timer)
-  }, [lastUpdated])
-
-  useEffect(() => {
-    const stop = onUnauthorized(() => {
-      // Sign-out clears the cache first; deactivate immediately so an SSE
-      // message arriving before AuthGate unmounts cannot re-persist readings.
-      active.current = false
-    })
-    return stop
-  }, [])
 
   useEffect(() => {
     active.current = true
@@ -134,9 +104,7 @@ export function LiveProvider({ children }) {
     // Opening the transport is not fresh data; wait for a reading (or the
     // initial /api/latest fetch) before hiding the cached-data markers.
     stream.onopen = () => setConnection((current) => (
-      current === 'offline' || current === 'reconnecting' || current === 'live'
-        ? current
-        : 'connecting'
+      current === 'offline' || current === 'reconnecting' ? current : 'connecting'
     ))
     stream.onmessage = (event) => {
       let message
@@ -188,17 +156,6 @@ export function LiveProvider({ children }) {
   const subscribe = useCallback((listener) => {
     listeners.current.add(listener)
     return () => listeners.current.delete(listener)
-  }, [])
-
-  // A 401 deactivates the cache and can close the stream. Signing back in
-  // must re-enable writes *and* reopen /api/stream + /api/latest, otherwise
-  // the restored UI keeps showing data from a revoked session's transport.
-  useEffect(() => {
-    setLiveReactivator(() => {
-      active.current = true
-      setReconnectKey((value) => value + 1)
-    })
-    return () => setLiveReactivator(null)
   }, [])
 
   const value = useMemo(

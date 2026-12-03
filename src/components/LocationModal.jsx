@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { getGeocode, saveLocation } from '../lib/api'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 
@@ -95,10 +94,7 @@ export default function LocationModal({ open, onClose, place, onSaved }) {
     }
   }
 
-  // Render at the document root: the animated .app-main has a transform, which
-  // would otherwise become the containing block for this fixed-position dialog
-  // and push it far below the viewport (leaving only the dark backdrop visible).
-  return createPortal(
+  return (
     <div className="modal-bg open" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby="location-title">
         <div className="modal-head">
@@ -179,7 +175,6 @@ export default function LocationModal({ open, onClose, place, onSaved }) {
           <button type="button" className="btn primary" onClick={save} disabled={!online}>Save location</button>
         </div>
       </div>
-    </div>,
-    document.body,
+    </div>
   )
 }

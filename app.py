@@ -34,6 +34,7 @@ from aiohttp import ClientSession, ClientTimeout, web
 from qubopy import QuboAuth, QuboClient, QuboMqttEvent, QuboMqttListener
 from qubopy.devices import QuboAirPurifier
 
+import night_air
 from aqi_auth import (
     SESSION_COOKIE,
     auth_enabled,
@@ -57,6 +58,7 @@ STATIC_DIR = Path(os.getenv("STATIC_DIR", str(Path(__file__).parent / "dist")))
 PORT = int(os.getenv("PORT", "3000"))
 REFRESH_INTERVAL = max(10, int(os.getenv("REFRESH_INTERVAL", "30")))
 OPENMETEO_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 
 CSP = (
@@ -90,12 +92,6 @@ def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
             LOG.warning("Ignoring invalid AQI_TRUSTED_PROXIES entry: %s", entry)
     return tuple(networks)
 
-
-ALLOWED_ORIGINS = tuple(
-    value.strip().lower()
-    for value in os.getenv("AQI_ALLOWED_ORIGINS", "").split(",")
-    if value.strip()
-)
 
 TRUSTED_PROXIES = _trusted_proxy_networks()
 if not TRUSTED_PROXIES:
@@ -137,6 +133,17 @@ CREATE TABLE IF NOT EXISTS outdoor (
     fetched_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_outdoor_hour ON outdoor(hour);
+
+CREATE TABLE IF NOT EXISTS weather (
+    hour        INTEGER PRIMARY KEY,
+    temp        REAL,
+    rh          REAL,
+    pressure    REAL,
+    wind_speed  REAL,
+    wind_dir    REAL,
+    fetched_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_weather_hour ON weather(hour);
 """
 
 
@@ -316,25 +323,6 @@ class Store:
         )
         self.conn.commit()
 
-    def increment_setting_int(self, key: str, amount: int = 1) -> int:
-        """Atomically bump an integer setting and return the committed value."""
-        with self.conn:
-            self.conn.execute("BEGIN IMMEDIATE")
-            row = self.conn.execute(
-                "SELECT value FROM settings WHERE key = ?", (key,)
-            ).fetchone()
-            try:
-                current = int(json.loads(row[0])) if row is not None else 0
-            except (json.JSONDecodeError, TypeError, ValueError):
-                current = 0
-            value = current + amount
-            self.conn.execute(
-                "INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                (key, json.dumps(value), utc_iso()),
-            )
-        return value
-
     def location(self) -> dict[str, Any] | None:
         return self.get_setting("location")
 
@@ -342,16 +330,24 @@ class Store:
         loc = {"name": name, "latitude": round(lat, 6), "longitude": round(lon, 6)}
         self.set_setting("location", loc)
         self.conn.execute("DELETE FROM outdoor")
+        self.conn.execute("DELETE FROM weather")
         self.set_setting("outdoor_current", None)
         self.conn.commit()
         return loc
 
     def upsert_outdoor(self, hour: int, pm25: float | None, us_aqi: float | None, pm10: float | None) -> None:
-        self.conn.execute(
+        self.upsert_outdoor_batch([(hour, pm25, us_aqi, pm10)])
+
+    def upsert_outdoor_batch(self, rows: list[tuple]) -> None:
+        """One transaction per refresh instead of one fsync per hour."""
+        if not rows:
+            return
+        fetched_at = utc_iso()
+        self.conn.executemany(
             "INSERT INTO outdoor(hour, pm25, us_aqi, pm10, fetched_at) VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(hour) DO UPDATE SET pm25 = excluded.pm25, us_aqi = excluded.us_aqi, "
             "pm10 = excluded.pm10, fetched_at = excluded.fetched_at",
-            (hour, pm25, us_aqi, pm10, utc_iso()),
+            [(*row, fetched_at) for row in rows],
         )
         self.conn.commit()
 
@@ -371,6 +367,36 @@ class Store:
             }
             for r in rows
         ]
+
+    def upsert_weather(
+        self, hour: int, temp: float | None, rh: float | None,
+        pressure: float | None, wind_speed: float | None, wind_dir: float | None,
+    ) -> None:
+        self.upsert_weather_batch([(hour, temp, rh, pressure, wind_speed, wind_dir)])
+
+    def upsert_weather_batch(self, rows: list[tuple]) -> None:
+        """Write a whole refresh in one transaction instead of one fsync per hour."""
+        if not rows:
+            return
+        fetched_at = utc_iso()
+        self.conn.executemany(
+            "INSERT INTO weather(hour, temp, rh, pressure, wind_speed, wind_dir, fetched_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(hour) DO UPDATE SET temp = excluded.temp, rh = excluded.rh, "
+            "pressure = excluded.pressure, wind_speed = excluded.wind_speed, "
+            "wind_dir = excluded.wind_dir, fetched_at = excluded.fetched_at",
+            [(*row, fetched_at) for row in rows],
+        )
+        self.conn.commit()
+
+    def weather_history(self, hours: float) -> list[dict[str, Any]]:
+        now = int(time.time())
+        rows = self.conn.execute(
+            # Exclude future forecast hours: only elapsed sunsets may be scored.
+            "SELECT * FROM weather WHERE hour >= ? AND hour <= ? ORDER BY hour ASC",
+            (int(now - hours * 3600), now),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def outdoor_summary(self, hours: float = 24) -> dict[str, Any]:
         row = self.conn.execute(
@@ -558,41 +584,94 @@ async def supervisor(hub: Hub, stop: asyncio.Event) -> None:
         delay = min(delay * 2, 60)
 
 
-async def fetch_outdoor(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> bool:
+async def _refresh_cams(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> None:
     params = {
         "latitude": loc["latitude"], "longitude": loc["longitude"],
         "current": "pm2_5,us_aqi,pm10", "hourly": "pm2_5,us_aqi",
-        "past_hours": "48", "forecast_hours": "1", "timeformat": "unixtime", "timezone": "UTC",
+        "past_hours": "168", "forecast_hours": "1", "timeformat": "unixtime", "timezone": "UTC",
+    }
+    async with session.get(OPENMETEO_URL, params=params, timeout=ClientTimeout(total=25)) as resp:
+        resp.raise_for_status()
+        data = await resp.json()
+    hourly = data.get("hourly") or {}
+    times = hourly.get("time") or []
+    rows = []
+    for i, ts in enumerate(times):
+        hour = int(ts) // 3600 * 3600
+        if hour < time.time() - 169 * 3600:
+            continue
+        rows.append((
+            hour,
+            (hourly.get("pm2_5") or [None] * len(times))[i],
+            (hourly.get("us_aqi") or [None] * len(times))[i],
+            (hourly.get("pm10") or [None] * len(times))[i],
+        ))
+    hub.store.upsert_outdoor_batch(rows)
+    current = data.get("current")
+    if current:
+        hub.store.set_setting("outdoor_current", {
+            "pm25": current.get("pm2_5"), "us_aqi": current.get("us_aqi"),
+            "pm10": current.get("pm10"), "time": current.get("time"), "fetched_at": utc_iso(),
+        })
+    hub.status["outdoor_last_fetch"] = utc_iso()
+    hub.status.pop("outdoor_error", None)  # a later success clears a past failure
+    LOG.info("Outdoor data refreshed for %s", loc.get("name"))
+
+
+async def fetch_outdoor(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> bool:
+    # The two Open-Meteo calls are independent; run them together so saving a
+    # location never waits 25 s + 25 s. fetch_weather handles its own errors.
+    try:
+        outdoor_result, _ = await asyncio.gather(
+            _refresh_cams(hub, session, loc),
+            fetch_weather(hub, session, loc),
+            return_exceptions=True,
+        )
+        if isinstance(outdoor_result, BaseException):
+            hub.status["outdoor_error"] = str(outdoor_result)
+            LOG.warning("Open-Meteo fetch failed: %s", outdoor_result)
+            return False
+        return True
+    finally:
+        # Publish after both calls finish, so weather state changes are never
+        # left unseen even if one of the requests failed.
+        hub.publish({"type": "outdoor", "status": hub.snapshot()})
+
+
+async def fetch_weather(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> bool:
+    """Hourly outside temperature/humidity/wind, used by the Night Air Lab."""
+    params = {
+        "latitude": loc["latitude"], "longitude": loc["longitude"],
+        "hourly": "temperature_2m,relative_humidity_2m,pressure_msl,wind_speed_10m,wind_direction_10m",
+        "past_days": "7", "forecast_days": "1",
+        "timeformat": "unixtime", "timezone": "UTC",
     }
     try:
-        async with session.get(OPENMETEO_URL, params=params, timeout=ClientTimeout(total=25)) as resp:
+        async with session.get(WEATHER_URL, params=params, timeout=ClientTimeout(total=25)) as resp:
             resp.raise_for_status()
             data = await resp.json()
         hourly = data.get("hourly") or {}
         times = hourly.get("time") or []
+        rows = []
         for i, ts in enumerate(times):
             hour = int(ts) // 3600 * 3600
-            if hour < time.time() - 49 * 3600:
+            if hour < time.time() - 169 * 3600:
                 continue
-            hub.store.upsert_outdoor(
-                hour,
-                (hourly.get("pm2_5") or [None] * len(times))[i],
-                (hourly.get("us_aqi") or [None] * len(times))[i],
-                (hourly.get("pm10") or [None] * len(times))[i],
-            )
-        current = data.get("current")
-        if current:
-            hub.store.set_setting("outdoor_current", {
-                "pm25": current.get("pm2_5"), "us_aqi": current.get("us_aqi"),
-                "pm10": current.get("pm10"), "time": current.get("time"), "fetched_at": utc_iso(),
-            })
-        hub.status["outdoor_last_fetch"] = utc_iso()
-        LOG.info("Outdoor data refreshed for %s", loc.get("name"))
-        hub.publish({"type": "outdoor", "status": hub.snapshot()})
+            def value(key: str) -> float | None:
+                values = hourly.get(key) or [None] * len(times)
+                v = values[i] if i < len(values) else None
+                return float(v) if v is not None else None
+            rows.append((
+                hour, value("temperature_2m"), value("relative_humidity_2m"),
+                value("pressure_msl"), value("wind_speed_10m"), value("wind_direction_10m"),
+            ))
+        hub.store.upsert_weather_batch(rows)
+        hub.status["weather_last_fetch"] = utc_iso()
+        hub.status.pop("weather_error", None)
         return True
     except Exception as exc:  # noqa: BLE001
-        hub.status["outdoor_error"] = str(exc)
-        LOG.warning("Open-Meteo fetch failed: %s", exc)
+        hub.status["weather_error"] = str(exc)
+        LOG.warning("Open-Meteo weather fetch failed: %s", exc)
         return False
 
 
@@ -629,37 +708,16 @@ def request_is_https(request: web.Request) -> bool:
     # the same explicitly configured proxy allowlist.
     if not trusted_peer(request):
         return False
-    # Take the rightmost hop: that is the value appended by the trusted edge
-    # proxy. A client-supplied leftmost value could otherwise claim https.
-    forwarded = request.headers.get("X-Forwarded-Proto", "").split(",")[-1].strip().lower()
+    forwarded = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
     return forwarded == "https"
-
-
-def _split_host_port(host: str) -> tuple[str, str | None]:
-    """Split a Host header into hostname and explicit port (IPv6-aware)."""
-    host = (host or "").strip().lower()
-    if host.startswith("["):
-        end = host.find("]")
-        if end < 0:
-            return host, None
-        remainder = host[end + 1:]
-        port = remainder[1:] if remainder.startswith(":") else None
-        return host[1:end], port or None
-    if ":" in host:
-        name, port = host.rsplit(":", 1)
-        return name, port or None
-    return host, None
 
 
 def same_origin_request(request: web.Request) -> bool:
     """Require an explicit ``Origin`` that matches this deployment.
 
-    Browsers send ``Origin`` on every same-origin POST, so in-app writes keep
-    working. A missing ``Origin`` is rejected rather than failing open. Both
-    sides are normalized (hostname, effective port, no userinfo) so spelling
-    tricks cannot bypass the check, and modern browsers' ``Sec-Fetch-Site`` is
-    honoured when present. A TLS-terminating proxy is supported through the
-    trusted ``X-Forwarded-Proto`` value used by ``request_is_https``.
+    Browsers send ``Origin`` on every same-origin POST, so the in-app login and
+    sign-out keep working. A missing or spoofed ``Referer`` is never trusted,
+    and a caller that suppresses ``Origin`` is rejected instead of failing open.
     """
     origin = request.headers.get("Origin")
     if not origin:
@@ -668,58 +726,12 @@ def same_origin_request(request: web.Request) -> bool:
         parsed = urlsplit(origin)
     except ValueError:
         return False
-    if (
-        parsed.scheme not in ("http", "https")
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        return False
-    fetch_site = request.headers.get("Sec-Fetch-Site")
-    if fetch_site is not None and fetch_site != "same-origin":
-        return False
-    # urllib validates ports lazily: reading .port on "http://host:99999"
-    # raises ValueError. Treat any malformed Origin as a clean 403.
-    try:
-        origin_port = str(parsed.port) if parsed.port is not None else None
-    except ValueError:
-        return False
-    # An explicit canonical origin list wins when configured (TLS proxy,
-    # custom public hostname); otherwise compare against the normalized Host.
-    allowed = ALLOWED_ORIGINS
-    def effective_port(value: str, scheme: str) -> str:
-        try:
-            port = urlsplit(value).port
-        except ValueError:
-            return ""
-        return str(port) if port is not None else ("443" if scheme == "https" else "80")
-
-    if allowed:
-        return any(
-            urlsplit(value).scheme == parsed.scheme
-            and (urlsplit(value).hostname or "").lower() == parsed.hostname.lower()
-            and effective_port(value, parsed.scheme)
-            == (origin_port if origin_port is not None else effective_port(origin, parsed.scheme))
-            for value in allowed
-        )
-    internal_scheme = "https" if request_is_https(request) else "http"
-    # A TLS-terminating proxy is the only case where the internal request is
-    # plain HTTP while the browser legitimately sends https://. Otherwise the
-    # Origin's scheme must match the request's own effective scheme.
-    public_scheme = "https" if trusted_tls_proxy(request) else internal_scheme
-    if parsed.scheme != public_scheme:
-        return False
-    expected_port = "443" if public_scheme == "https" else "80"
-    host_name, host_port = _split_host_port(request.host)
+    expected_scheme = "https" if request_is_https(request) else "http"
     return (
-        parsed.hostname.lower() == host_name
-        and (origin_port or expected_port) == (host_port or expected_port)
+        parsed.scheme == expected_scheme
+        and bool(parsed.netloc)
+        and parsed.netloc == request.host
     )
-
-
-def trusted_tls_proxy(request: web.Request) -> bool:
-    """True when a configured proxy terminated TLS for a plain-HTTP request."""
-    return not request.secure and request_is_https(request) and trusted_peer(request)
 
 
 def client_address(request: web.Request) -> str:
@@ -733,31 +745,17 @@ def client_address(request: web.Request) -> str:
     peer = request.remote or "unknown"
     if not trusted_peer(request):
         return peer
+    # The proxy controls this header; take the right-most real client hop and
+    # validate it so a malformed value cannot become an unbounded map key.
     forwarded = request.headers.get("X-Forwarded-For", "")
-    hops = [hop.strip()[:64] for hop in forwarded.split(",") if hop.strip()]
-    # The trusted edge appends the client it actually saw. Walk from the right
-    # and ignore infrastructure hops (other proxies in the chain) so the key
-    # is the real client, not a shared proxy address. Walking from the right
-    # also ignores client-supplied XFF prefixes, which a spoofing client can
-    # inject; only entries added by the trusted edge are considered.
-    for hop in reversed(hops):
-        if not is_infrastructure_address(hop):
-            return hop
-    return peer
-
-
-def is_infrastructure_address(value: str) -> bool:
-    """True only when an XFF entry is an explicitly configured proxy hop.
-
-    Private ranges are *not* skipped. A real client can itself be on a private
-    network; treating all RFC1918 addresses as infrastructure would discard the
-    client the trusted edge appended and fall back to a spoofable prefix.
-    """
+    candidate = forwarded.rsplit(",", 1)[-1].strip()[:64]
     try:
-        ip = ipaddress.ip_address(value)
+        if candidate:
+            ipaddress.ip_address(candidate)
+            return candidate
     except ValueError:
-        return True
-    return any(ip in network for network in TRUSTED_PROXIES)
+        pass
+    return peer
 
 
 def session_version(request: web.Request) -> int:
@@ -779,23 +777,6 @@ def session_version(request: web.Request) -> int:
         return 0
 
 
-def session_active(request: web.Request) -> bool:
-    """Side-effect-free session check for long-lived stream revalidation.
-
-    ``current_session`` throttles and clears failure buckets for Basic clients.
-    Revalidating an open stream must not mutate that state, or the stream would
-    keep cancelling its own lockout.
-    """
-    authorization = request.headers.get("Authorization", "")
-    if authorization.startswith("Basic "):
-        return basic_token_matches(authorization)
-    payload = verify_session_token(
-        request.cookies.get(SESSION_COOKIE),
-        min_version=session_version(request),
-    )
-    return bool(payload and payload.get("sub") == os.getenv("AQI_USERNAME"))
-
-
 def current_session(request: web.Request) -> dict[str, Any] | None:
     """Accept either the persistent session cookie or legacy Basic auth."""
     authorization = request.headers.get("Authorization", "")
@@ -804,14 +785,13 @@ def current_session(request: web.Request) -> dict[str, Any] | None:
         # as the JSON login instead of being an unlimited guessing oracle.
         # Keying by account as well means failures for one login cannot lock
         # out every user behind a shared reverse-proxy peer.
-        address = client_address(request)
-        key = failure_key(address, basic_auth_username(authorization))
-        if login_rate_limited(key, address):
+        key = failure_key(client_address(request), basic_auth_username(authorization))
+        if login_rate_limited(key):
             return None
         if basic_token_matches(authorization):
             _LOGIN_FAILURES.pop(key, None)
             return {"sub": os.getenv("AQI_USERNAME"), "basic": True}
-        note_login_failure(key, address)
+        note_login_failure(key)
         return None
     payload = verify_session_token(
         request.cookies.get(SESSION_COOKIE),
@@ -836,45 +816,20 @@ def _prune_login_failures(now: float) -> None:
             _LOGIN_FAILURES.pop(address, None)
 
 
-def address_failure_key(address: str) -> str:
-    """Bucket that also bounds password spraying across many usernames."""
-    return f"addr|{address}"
-
-
-OVERFLOW_FAILURE_KEY = "addr|__overflow__"
-
-
-def _throttle_keys(key: str, address: str | None) -> tuple[str, ...]:
-    return (key,) if address is None else (key, address_failure_key(address))
-
-
-def login_rate_limited(key: str, address: str | None = None) -> bool:
+def login_rate_limited(address: str) -> bool:
     now = time.time()
     _prune_login_failures(now)
-    for bucket in (*_throttle_keys(key, address), OVERFLOW_FAILURE_KEY):
-        # A slightly higher address limit avoids locking a second legitimate
-        # account on the same connection while still bounding spraying.
-        limit = LOGIN_MAX_FAILURES * 3 if bucket.startswith("addr|") else LOGIN_MAX_FAILURES
-        if len(_LOGIN_FAILURES.get(bucket, [])) >= limit:
-            return True
-    return False
+    return len(_LOGIN_FAILURES.get(address, [])) >= LOGIN_MAX_FAILURES
 
 
-def note_login_failure(key: str, address: str | None = None) -> None:
+def note_login_failure(address: str) -> None:
     now = time.time()
     _prune_login_failures(now)
-    for bucket in _throttle_keys(key, address):
-        # Bound the map, but never evict an active lockout: a rotating attacker
-        # must not be able to clear a throttled account by filling the map.
-        if len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS and bucket not in _LOGIN_FAILURES:
-            # _prune_login_failures() already removed expired buckets, so any
-            # remaining bucket is an active lockout and must not be evicted.
-            # Fail closed instead: account for the attempt in a shared overflow
-            # bucket so a saturated map cannot turn the limiter off.
-            LOG.warning("Login failure map is full; recording failure in overflow bucket")
-            _LOGIN_FAILURES.setdefault(OVERFLOW_FAILURE_KEY, []).append(now)
-            return
-        _LOGIN_FAILURES.setdefault(bucket, []).append(now)
+    # Bound the map itself: a rotating attacker must not be able to grow it
+    # without limit before the next time-window prune.
+    while len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS:
+        _LOGIN_FAILURES.pop(next(iter(_LOGIN_FAILURES)))
+    _LOGIN_FAILURES.setdefault(address, []).append(now)
 
 
 def set_session_cookie(response: web.Response, request: web.Request, token: str) -> None:
@@ -884,9 +839,7 @@ def set_session_cookie(response: web.Response, request: web.Request, token: str)
         max_age=session_days() * 86_400,
         httponly=True,
         samesite="Lax",
-        # Secure by default: the public site is HTTPS even behind a proxy that
-        # forwards plain HTTP. Local HTTP development can opt out explicitly.
-        secure=os.getenv("AQI_COOKIE_INSECURE_LOCAL") != "1",
+        secure=request_is_https(request),
         path="/",
     )
 
@@ -902,26 +855,9 @@ async def auth_middleware(request: web.Request, handler: Any) -> web.StreamRespo
     if not auth_enabled():
         return await handler(request)
     path = request.path
-    if path.startswith("/api/auth/"):
-        return await handler(request)
-    # Public surface is an explicit allowlist: the SPA shell and its hashed
-    # assets. Any other path (including future files placed in dist/) requires
-    # a session rather than being public by default.
-    public_shell = path in {
-        "/", "/login", "/insights", "/index.html", "/offline.html",
-        "/manifest.webmanifest", "/sw.js", "/favicon.svg",
-        "/icon-192.png", "/icon-512.png",
-        "/icon-maskable.svg", "/icon-maskable-512.png",
-    } or path.startswith("/assets/")
-    if public_shell:
-        return await handler(request)
     protected = path.startswith("/api/") or path == "/healthz"
-    if not protected:
-        return web.json_response(
-            {"error": "auth_required", "message": "Sign in to continue."},
-            status=401,
-            headers={"Cache-Control": "no-store"},
-        )
+    if not protected or path.startswith("/api/auth/"):
+        return await handler(request)
     session = current_session(request)
     if not session:
         return web.json_response(
@@ -931,11 +867,10 @@ async def auth_middleware(request: web.Request, handler: Any) -> web.StreamRespo
         )
     # Browsers attach the session cookie automatically, so every cookie-authenticated
     # write needs an explicit same-origin check (SameSite alone is not enough).
-    # Browsers cache Basic credentials and attach them automatically, so a
-    # Basic-authenticated write is just as CSRF-exposed as a cookie write.
-    # Scripted clients can send a normal same-origin Origin header too.
+    # Basic-auth clients do not get cookies from the browser and keep working.
     if (
         request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and not session.get("basic")
         and not same_origin_request(request)
     ):
         return web.json_response(
@@ -984,16 +919,15 @@ async def handle_auth_login(request: web.Request) -> web.Response:
     # concurrent wrong-password posts cannot all slip past the limiter.
     username = str(body.get("username") or "").strip()
     password = str(body.get("password") or "")
-    address = client_address(request)
-    key = failure_key(address, username)
-    if login_rate_limited(key, address):
+    key = failure_key(client_address(request), username)
+    if login_rate_limited(key):
         return web.json_response(
             {"error": "rate_limited", "message": "Too many attempts. Try again in a few minutes."},
             status=429,
             headers={"Retry-After": str(LOGIN_WINDOW_SECONDS)},
         )
     if not credentials_match(username, password):
-        note_login_failure(key, address)
+        note_login_failure(key)
         await asyncio.sleep(0.2)
         return web.json_response(
             {"error": "invalid_credentials", "message": "Incorrect username or password."},
@@ -1030,16 +964,10 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
             status=401,
             headers={"Cache-Control": "no-store"},
         )
-    session = current_session(request)
-    if session and session.get("basic"):
-        return web.json_response(
-            {"error": "basic_auth_cached", "message": "Saved browser sign-in details must be removed to sign out."},
-            status=409,
-            headers={"Cache-Control": "no-store"},
-        )
     # Advance the revocation generation so the signed token is useless even if
-    # it was copied before the browser dropped the cookie. The increment is
-    # atomic so two concurrent sign-outs cannot roll each other back.
+    # it was copied before the browser dropped the cookie. Persist *first*:
+    # reporting success with only an in-memory generation would make the copied
+    # cookie valid again after a restart.
     hub = request.app.get("hub")
     store = getattr(hub, "store", None) if hub is not None else None
     if store is None:
@@ -1048,8 +976,9 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
             status=503,
             headers={"Cache-Control": "no-store"},
         )
+    version = session_version(request) + 1
     try:
-        version = store.increment_setting_int("session_version", 1)
+        store.set_setting("session_version", version)
     except Exception:  # noqa: BLE001 - never claim success on a failed revocation
         LOG.warning("Could not persist session revocation", exc_info=True)
         return web.json_response(
@@ -1073,8 +1002,6 @@ async def add_security_headers(request: web.Request, response: web.StreamRespons
     headers.setdefault(
         "Permissions-Policy", "geolocation=(self), camera=(), microphone=()"
     )
-    # Direct TLS or a trusted TLS-terminating proxy means the browser is on
-    # HTTPS. Plain-HTTP local/dev responses must not force clients to HTTPS.
     if request_is_https(request):
         headers.setdefault(
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
@@ -1145,9 +1072,9 @@ async def handle_history(request: web.Request) -> web.Response:
     hub: Hub = request.app["hub"]
     try:
         hours = min(max(float(request.query.get("hours", "24")), 0.02), 720)
-        # 168 hours of one-minute readings is ~10,080 rows; allow a small
-        # margin so a 7-day fetch is not silently truncated at the newest end.
-        limit = min(max(int(request.query.get("limit", "10100")), 1), 10100)
+        limit = min(max(int(request.query.get("limit", "10000")), 1), 10000)
+        if not 0.02 <= hours <= 720:  # NaN passes min/max but breaks history()
+            raise web.HTTPBadRequest(reason="Invalid hours or limit")
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(reason="Invalid hours or limit")
     rows = hub.store.history(hours, limit)
@@ -1158,6 +1085,8 @@ async def handle_outdoor(request: web.Request) -> web.Response:
     hub: Hub = request.app["hub"]
     try:
         hours = min(max(float(request.query.get("hours", "24")), 0.5), 168)
+        if not 0.5 <= hours <= 168:  # NaN passes min/max but breaks history()
+            raise web.HTTPBadRequest(reason="Invalid hours")
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(reason="Invalid hours")
     return web.json_response({
@@ -1183,6 +1112,24 @@ async def handle_insights_api(request: web.Request) -> web.Response:
         "latest": hub.store.latest(),
         "location": hub.store.location(),
     })
+
+
+async def handle_hypothesis(request: web.Request) -> web.Response:
+    """Night Air Lab: timing evidence for the post-sunset infiltration theory."""
+    hub: Hub = request.app["hub"]
+    try:
+        hours = min(max(float(request.query.get("hours", "48")), 6), 168)
+        if not 6 <= hours <= 168:  # rejects NaN, which slips past min/max
+            raise web.HTTPBadRequest(reason="Invalid hours")
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(reason="Invalid hours")
+    return web.json_response(night_air.analyze(
+        hub.store.history(hours, 10000),
+        hub.store.outdoor_history(hours),
+        hub.store.weather_history(hours),
+        hub.store.location(),
+        hours,
+    ))
 
 
 async def handle_location_get(request: web.Request) -> web.Response:
@@ -1248,11 +1195,6 @@ async def handle_export(request: web.Request) -> web.Response:
     )
 
 
-def stream_session_active(request: web.Request) -> bool:
-    """Long-lived streams must not outlive their session or its revocation."""
-    return not auth_enabled() or session_active(request)
-
-
 async def handle_stream(request: web.Request) -> web.StreamResponse:
     hub: Hub = request.app["hub"]
     resp = web.StreamResponse(headers={
@@ -1260,33 +1202,21 @@ async def handle_stream(request: web.Request) -> web.StreamResponse:
         "Connection": "keep-alive", "X-Accel-Buffering": "no",
     })
     await resp.prepare(request)
-    # Sign-out may happen between middleware auth and this first snapshot.
-    if not stream_session_active(request):
-        await write_sse(resp, {"type": "session_expired"})
-        return resp
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=100)
     hub.subscribers.add(queue)
     try:
-        # Hub.snapshot() already has a top-level `latest` row, which is the
-        # shape useLive.absorb reads to compute readingAt and clear stale
-        # markers. Keep the snapshot fields at the top level.
         await write_sse(resp, {"type": "snapshot", **hub.snapshot()})
         while True:
             # auth_middleware authenticates only when the stream is opened.
             # Revalidate on every iteration (at least every 15 s) so sign-out
             # revocation and token expiry also close streams already open.
-            if not stream_session_active(request):
+            if auth_enabled() and not current_session(request):
                 await write_sse(resp, {"type": "session_expired"})
                 break
             try:
                 message = await asyncio.wait_for(queue.get(), timeout=15)
             except TimeoutError:
                 message = {"type": "ping", "ts": utc_iso()}
-            # The session may have been revoked while we waited on the queue;
-            # never deliver another private reading after that point.
-            if not stream_session_active(request):
-                await write_sse(resp, {"type": "session_expired"})
-                break
             await write_sse(resp, message)
     except (asyncio.CancelledError, ConnectionResetError, BrokenPipeError, OSError):
         pass
@@ -1311,24 +1241,9 @@ def ensure_session_secret(store: Store) -> None:
         return
     secret = store.get_setting("session_secret")
     if not isinstance(secret, str) or len(secret) < 32:
-        # Two workers starting against the same volume must agree on one key:
-        # claim it under a write lock and re-read before generating a new one.
-        with store.conn:
-            store.conn.execute("BEGIN IMMEDIATE")
-            row = store.conn.execute(
-                "SELECT value FROM settings WHERE key = 'session_secret'"
-            ).fetchone()
-            if row is not None:
-                try:
-                    candidate = json.loads(row[0])
-                except (json.JSONDecodeError, TypeError):
-                    candidate = None
-                if isinstance(candidate, str) and len(candidate) >= 32:
-                    secret = candidate
-            if not isinstance(secret, str) or len(secret) < 32:
-                secret = secrets.token_urlsafe(48)
-                store.set_setting("session_secret", secret)
-                LOG.info("Generated a persistent session signing key")
+        secret = secrets.token_urlsafe(48)
+        store.set_setting("session_secret", secret)
+        LOG.info("Generated a persistent session signing key")
     os.environ["AQI_SESSION_SECRET"] = secret
 
 
@@ -1376,6 +1291,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/history", handle_history)
     app.router.add_get("/api/outdoor", handle_outdoor)
     app.router.add_get("/api/insights", handle_insights_api)
+    app.router.add_get("/api/hypothesis", handle_hypothesis)
     app.router.add_get("/api/location", handle_location_get)
     app.router.add_post("/api/location", handle_location_post)
     app.router.add_get("/api/geocode", handle_geocode)

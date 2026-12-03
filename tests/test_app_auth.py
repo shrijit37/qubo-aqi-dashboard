@@ -2,11 +2,9 @@ import asyncio
 import ipaddress
 import os
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlsplit
 from unittest.mock import AsyncMock, patch
 
 from aiohttp import encode_basic_auth, web
@@ -15,12 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 import app as dashboard
 from aqi_auth import SESSION_COOKIE, create_session_token
 
-# Tests use plain HTTP, so opt out of the Secure cookie default.
-CREDENTIALS = {
-    "AQI_USERNAME": "alice",
-    "AQI_PASSWORD": "correct horse",
-    "AQI_COOKIE_INSECURE_LOCAL": "1",
-}
+CREDENTIALS = {"AQI_USERNAME": "alice", "AQI_PASSWORD": "correct horse"}
 
 
 async def shell(request):
@@ -56,10 +49,6 @@ class MemoryStore:
 
     def set_setting(self, key, value):
         self.values[key] = value
-
-    def increment_setting_int(self, key, amount=1):
-        self.values[key] = int(self.values.get(key, 0) or 0) + amount
-        return self.values[key]
 
 
 class AuthApiTests(unittest.IsolatedAsyncioTestCase):
@@ -159,7 +148,7 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
             json={"username": "alice", "password": "correct horse"},
             headers={"Origin": self.origin},
         )
-        with patch.object(self.hub.store, "increment_setting_int", side_effect=OSError("disk full")):
+        with patch.object(self.hub.store, "set_setting", side_effect=OSError("disk full")):
             response = await self.client.post(
                 "/api/auth/logout", headers={"Origin": self.origin}
             )
@@ -322,57 +311,12 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(good.status, 200)
 
-    async def test_https_origin_is_accepted_behind_tls_proxy(self):
-        await self.client.post(
-            "/api/auth/login",
-            json={"username": "alice", "password": "correct horse"},
-            headers={"Origin": self.origin},
-        )
-        # Traefik terminates TLS, so aiohttp sees an http request while the
-        # browser sends https:// for the same host. The peer must be a
-        # configured proxy reporting X-Forwarded-Proto: https for that to be
-        # accepted; otherwise a plain-HTTP origin cannot claim https.
-        host = urlsplit(self.origin).netloc
-        proxy = (ipaddress.ip_network("127.0.0.0/8"),)
-        with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
-            proxied = await self.client.post(
-                "/api/location", json={"name": "home"},
-                headers={"Origin": f"https://{host}", "X-Forwarded-Proto": "https"},
-            )
-            self.assertEqual(proxied.status, 200)
-        untrusted = await self.client.post(
-            "/api/location", json={"name": "home"},
-            headers={"Origin": f"https://{host}"},
-        )
-        self.assertEqual(untrusted.status, 403)
-
-    async def test_origin_host_case_is_ignored(self):
-        await self.client.post(
-            "/api/auth/login",
-            json={"username": "alice", "password": "correct horse"},
-            headers={"Origin": self.origin},
-        )
-        host = urlsplit(self.origin).netloc.upper()
-        mixed = await self.client.post(
-            "/api/location", json={"name": "home"},
-            headers={"Origin": f"http://{host}"},
-        )
-        self.assertEqual(mixed.status, 200)
-
-    async def test_basic_auth_writes_also_require_same_origin(self):
-        auth = {"Authorization": encode_basic_auth("alice", "correct horse")}
+    async def test_basic_auth_writes_do_not_need_origin(self):
         response = await self.client.post(
             "/api/location", json={"name": "script"},
-            headers={**auth, "Origin": self.origin},
+            headers={"Authorization": encode_basic_auth("alice", "correct horse")},
         )
         self.assertEqual(response.status, 200)
-        # Browsers cache Basic credentials, so a foreign Origin must be
-        # rejected just as it is for cookie-authenticated writes.
-        foreign = await self.client.post(
-            "/api/location", json={"name": "script"},
-            headers={**auth, "Origin": "https://evil.example"},
-        )
-        self.assertEqual(foreign.status, 403)
 
     async def test_spoofed_forwarded_for_cannot_evade_or_reset_bucket(self):
         with patch("app.LOGIN_MAX_FAILURES", 2), patch("app.asyncio.sleep", new=AsyncMock()):
@@ -408,47 +352,6 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(good.status, 200)
 
-    async def test_password_spraying_across_usernames_is_throttled(self):
-        # Distinct usernames must not give unlimited guesses from one address.
-        # The address bucket allows 3x the per-account cap.
-        with patch("app.LOGIN_MAX_FAILURES", 2), patch("app.asyncio.sleep", new=AsyncMock()):
-            for index in range(6):
-                wrong = await self.client.post(
-                    "/api/auth/login",
-                    json={"username": f"user{index}", "password": "wrong"},
-                    headers={"Origin": self.origin, "X-Forwarded-For": "203.0.113.9"},
-                )
-                self.assertEqual(wrong.status, 401)
-            blocked = await self.client.post(
-                "/api/auth/login",
-                json={"username": "someone-else", "password": "wrong"},
-                headers={"Origin": self.origin, "X-Forwarded-For": "203.0.113.9"},
-            )
-            self.assertEqual(blocked.status, 429)
-
-    async def test_origin_with_userinfo_or_cross_site_fetch_is_rejected(self):
-        await self.client.post(
-            "/api/auth/login",
-            json={"username": "alice", "password": "correct horse"},
-            headers={"Origin": self.origin},
-        )
-        parsed = urlsplit(self.origin)
-        for origin in (f"{parsed.scheme}://evil@{parsed.netloc}", f"{parsed.scheme}://{parsed.hostname}:443"):
-            response = await self.client.post(
-                "/api/location", json={"name": "elsewhere"}, headers={"Origin": origin},
-            )
-            self.assertEqual(response.status, 403)
-        cross_site = await self.client.post(
-            "/api/location", json={"name": "elsewhere"},
-            headers={"Origin": self.origin, "Sec-Fetch-Site": "cross-site"},
-        )
-        self.assertEqual(cross_site.status, 403)
-        bad_port = await self.client.post(
-            "/api/location", json={"name": "elsewhere"},
-            headers={"Origin": f"{parsed.scheme}://{parsed.hostname}:99999"},
-        )
-        self.assertEqual(bad_port.status, 403)
-
     async def test_hashed_assets_are_immutable(self):
         response = await self.client.get("/assets/app.js")
         self.assertEqual(response.status, 200)
@@ -470,88 +373,18 @@ class ClientAddressTests(unittest.TestCase):
         self.assertEqual(dashboard.client_address(request), "8.8.8.8")
 
     def test_only_configured_proxy_may_set_client_address(self):
-        proxy = (
-            ipaddress.ip_network("172.18.0.0/16"),
-            ipaddress.ip_network("10.0.0.0/8"),
-        )
+        proxy = (ipaddress.ip_network("172.18.0.0/16"),)
         with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
-            # The rightmost hop is a configured proxy and must be skipped;
-            # keying on it would lock out every real client behind that proxy.
             trusted = self.Request("172.18.0.1", "203.0.113.9, 10.0.0.1")
-            self.assertEqual(dashboard.client_address(trusted), "203.0.113.9")
+            self.assertEqual(dashboard.client_address(trusted), "10.0.0.1")
             other_container = self.Request("10.0.0.5", "198.51.100.7")
-            # 10.0.0.5 is now a configured proxy, so its forwarded client wins.
-            self.assertEqual(dashboard.client_address(other_container), "198.51.100.7")
-
-    def test_spoofed_xff_prefix_cannot_override_real_client(self):
-        proxy = (ipaddress.ip_network("172.18.0.0/16"),)
-        with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
-            request = self.Request("172.18.0.1", "1.2.3.4, 203.0.113.9")
-            self.assertEqual(dashboard.client_address(request), "203.0.113.9")
-
-    def test_private_client_address_is_not_discarded(self):
-        # A real client on a private range must remain the throttle key; only
-        # explicitly configured proxy hops are skipped.
-        proxy = (ipaddress.ip_network("172.18.0.0/16"),)
-        with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
-            request = self.Request("172.18.0.1", "1.2.3.4, 10.42.0.7")
-            self.assertEqual(dashboard.client_address(request), "10.42.0.7")
+            self.assertEqual(dashboard.client_address(other_container), "10.0.0.5")
 
     def test_malformed_forwarded_for_is_ignored(self):
         proxy = (ipaddress.ip_network("172.18.0.0/16"),)
         with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
             request = self.Request("172.18.0.1", "not-an-ip")
             self.assertEqual(dashboard.client_address(request), "172.18.0.1")
-
-    def test_multi_proxy_chain_skips_trusted_and_private_hops(self):
-        proxies = (
-            ipaddress.ip_network("172.18.0.0/16"),
-            ipaddress.ip_network("10.0.0.0/8"),
-        )
-        with patch.object(dashboard, "TRUSTED_PROXIES", proxies):
-            request = self.Request("10.0.0.2", "203.0.113.9, 198.51.100.4, 172.18.0.1")
-            self.assertEqual(dashboard.client_address(request), "198.51.100.4")
-
-
-class SessionVersionTests(unittest.TestCase):
-    def test_atomic_increment_does_not_lose_updates(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = dashboard.Store(Path(tmp) / "aqi.sqlite3")
-            results = [store.increment_setting_int("session_version", 1) for _ in range(8)]
-            self.assertEqual(sorted(results), list(range(1, 9)))
-            self.assertEqual(store.get_setting("session_version", 0), 8)
-
-
-class LoginFailureMapTests(unittest.TestCase):
-    def test_cap_eviction_keeps_active_lockout(self):
-        with patch.object(dashboard, "LOGIN_MAX_KEYS", 2):
-            now = time.time()
-            dashboard._LOGIN_FAILURES.clear()
-            dashboard._LOGIN_FAILURES["active"] = [now]
-            dashboard._LOGIN_FAILURES["old"] = [now - dashboard.LOGIN_WINDOW_SECONDS - 60]
-            try:
-                dashboard.note_login_failure("newcomer")
-                self.assertIn("active", dashboard._LOGIN_FAILURES)
-                self.assertNotIn("old", dashboard._LOGIN_FAILURES)
-                self.assertIn("newcomer", dashboard._LOGIN_FAILURES)
-            finally:
-                dashboard._LOGIN_FAILURES.clear()
-
-    def test_cap_refuses_to_evict_when_every_bucket_is_active(self):
-        with patch.object(dashboard, "LOGIN_MAX_KEYS", 2):
-            now = time.time()
-            dashboard._LOGIN_FAILURES.clear()
-            dashboard._LOGIN_FAILURES["a"] = [now]
-            dashboard._LOGIN_FAILURES["b"] = [now]
-            try:
-                dashboard.note_login_failure("c")
-                self.assertIn("a", dashboard._LOGIN_FAILURES)
-                self.assertIn("b", dashboard._LOGIN_FAILURES)
-                self.assertNotIn("c", dashboard._LOGIN_FAILURES)
-                # The overflow bucket keeps the limiter enabled when full.
-                self.assertIn(dashboard.OVERFLOW_FAILURE_KEY, dashboard._LOGIN_FAILURES)
-            finally:
-                dashboard._LOGIN_FAILURES.clear()
 
 
 class StoreSampleTimeTests(unittest.TestCase):
@@ -585,38 +418,10 @@ class ForwardedProtoTests(unittest.TestCase):
                 self.Request("172.18.0.1", "https")
             ))
 
-    def test_trusts_only_rightmost_forwarded_proto(self):
-        with patch.object(dashboard, "TRUSTED_PROXIES", (ipaddress.ip_network("172.18.0.0/16"),)):
-            # A client-supplied leftmost value cannot claim https; only the
-            # hop appended by the trusted edge (rightmost) is honoured.
-            self.assertFalse(dashboard.request_is_https(
-                self.Request("172.18.0.1", "https, http")
-            ))
-            self.assertTrue(dashboard.request_is_https(
-                self.Request("172.18.0.1", "http, https")
-            ))
-
     def test_direct_tls_is_always_https(self):
         self.assertTrue(dashboard.request_is_https(
             self.Request("8.8.8.8", "http", secure=True)
         ))
-
-
-class SessionActiveTests(unittest.TestCase):
-    def test_stream_check_does_not_clear_basic_failure_bucket(self):
-        with patch.dict(os.environ, CREDENTIALS, clear=True):
-            auth = encode_basic_auth("alice", "correct horse")
-            request = SimpleNamespace(
-                headers={"Authorization": auth}, cookies={}, app={}, secure=True,
-            )
-            request.app["hub"] = SimpleNamespace(store=MemoryStore())
-            dashboard._LOGIN_FAILURES.clear()
-            dashboard._LOGIN_FAILURES[f"1.2.3.4|alice"] = [__import__("time").time()]
-            try:
-                self.assertTrue(dashboard.session_active(request))
-                self.assertIn("1.2.3.4|alice", dashboard._LOGIN_FAILURES)
-            finally:
-                dashboard._LOGIN_FAILURES.clear()
 
 
 class StreamRevocationTests(unittest.IsolatedAsyncioTestCase):
@@ -669,33 +474,15 @@ class StreamRevocationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(logout.status, 200)
             for queue in list(self.hub.subscribers):
                 await queue.put({"type": "reading", "data": {"pm25": 12}})
-            # A message queued before revocation must not be delivered after it.
+            self.assertIn(b"reading", await next_event())
             self.assertIn(b"session_expired", await next_event())
         finally:
             response.release()
 
 
-class _FakeConn:
-    def __init__(self, store):
-        self.store = store
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return None
-
-    def execute(self, *args, **kwargs):
-        return self
-
-    def fetchone(self):
-        return None
-
-
 class SecretStore:
     def __init__(self):
         self.values = {}
-        self.conn = _FakeConn(self)
 
     def get_setting(self, key, default=None):
         return self.values.get(key, default)

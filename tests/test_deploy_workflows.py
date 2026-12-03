@@ -50,10 +50,15 @@ class DeployWorkflowTests(unittest.TestCase):
         self.assertIn("Could not resolve the HEAD of branch", script)
 
     def test_deletion_runs_cannot_cancel_real_staging_deploys(self):
-        group = self.staging["concurrency"]["group"]
-        self.assertIn("github.event.deleted", group)
-        self.assertIn("aqi-staging-noop", group)
-        self.assertIn("aqi-staging", group)
+        self.assertEqual(
+            self.staging["concurrency"]["group"],
+            "${{ github.event.deleted && format('aqi-staging-noop-{0}', github.run_id) || 'aqi-staging' }}",
+        )
+
+    def test_production_dispatch_resolves_master_head(self):
+        script = self.step(self.production, "Resolve production commit")["run"]
+        self.assertIn("branches/master", script)
+        self.assertIn("Could not resolve the HEAD of master", script)
 
     def test_deleted_branch_skips_deploy_steps(self):
         script = self.step(self.staging, "Resolve target branch and commit")["run"]

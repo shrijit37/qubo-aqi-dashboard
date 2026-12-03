@@ -1,0 +1,61 @@
+import { categoryFromAqi } from './format.js'
+
+const BAND_LABELS = {
+  good: 'Good',
+  moderate: 'Moderate',
+  sensitive: 'Unhealthy for sensitive groups',
+  unhealthy: 'Unhealthy',
+  very: 'Very unhealthy',
+  hazardous: 'Hazardous',
+}
+
+const bandLabel = (band) => BAND_LABELS[band] || band || 'a lower band'
+
+/**
+ * Turn the shadow forecast into honest copy. "Could" matters: this is a
+ * damped 30-minute trend, not a promise about the next hour.
+ */
+export function forecastMessage(forecast, accuracy = null) {
+  if (!forecast?.available) {
+    return {
+      tone: 'waiting',
+      headline: 'Collecting trend data — forecast appears after ~12 minutes.',
+      detail: 'Experimental shadow forecast · scoring starts once enough minutes are saved.',
+    }
+  }
+
+  const { direction, improvement_status: status, improvement_min: minutes } = forecast
+  // The sensitive-group band has a long official label; keep it explicit
+  // rather than letting "reach unhealthy..." read like a worsening trend.
+  const target = forecast.target_band === 'sensitive'
+    ? 'the Unhealthy for sensitive groups band'
+    : bandLabel(forecast.target_band)
+  let headline
+  if (status === 'already_best') {
+    headline = 'Already in the best band — no improvement to forecast.'
+  } else if (status === 'expected' && minutes != null) {
+    // The backend keys this off an actual AQI crossing, which can happen with
+    // a small negative slope that is still classified as "steady".
+    const trend = direction === 'improving' ? 'Trending down' : 'Drifting down'
+    headline = `${trend} — could reach ${target} in ~${minutes} min.`
+  } else if (direction === 'improving') {
+    headline = 'Trending down — no band change expected in the next hour.'
+  } else if (direction === 'worsening') {
+    headline = 'Rising — air quality may worsen in the next hour.'
+  } else {
+    const current = categoryFromAqi(forecast.anchor_aqi).label.toLowerCase()
+    headline = `Holding around ${current} — little change expected in the next hour.`
+  }
+
+  const count15 = accuracy?.count_15m ?? 0
+  const mae = accuracy?.mae_15m
+  const scoring = count15 > 0 && mae != null
+    ? ` · 15-min error ${mae} µg/m³ (${count15} live comparisons)`
+    : ' · scoring starts once later readings arrive'
+
+  return {
+    tone: direction,
+    headline,
+    detail: `Experimental shadow forecast · damped 30-minute trend${scoring}`,
+  }
+}

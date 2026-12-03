@@ -23,6 +23,7 @@ export function LiveProvider({ children }) {
   const [summary, setSummary] = useState(cached.current?.summary || null)
   const [location, setLocation] = useState(cached.current?.location || null)
   const [outdoorCurrent, setOutdoorCurrent] = useState(cached.current?.outdoorCurrent || null)
+  const [forecast, setForecast] = useState(cached.current?.forecast || null)
   const [outdoorPulse, setOutdoorPulse] = useState(0)
   const [connection, setConnection] = useState(
     () => (typeof navigator !== 'undefined' && navigator.onLine ? 'connecting' : 'offline'),
@@ -64,10 +65,12 @@ export function LiveProvider({ children }) {
       const nextSummary = data.summary_24h || source.summary_24h
       const nextPlace = data.location || source.location
       const nextOutdoor = data.outdoor_current || source.outdoor_current
+      const nextForecast = data.forecast || source.forecast
       if (nextLatest) { setLatest(nextLatest); patch.latest = nextLatest }
       if (nextSummary) { setSummary(nextSummary); patch.summary = nextSummary }
       if (nextPlace) { setLocation(nextPlace); patch.location = nextPlace }
       if (nextOutdoor) { setOutdoorCurrent(nextOutdoor); patch.outdoorCurrent = nextOutdoor }
+      if (nextForecast) { setForecast(nextForecast); patch.forecast = nextForecast }
     }
 
     if ((data.type === 'reading' || data.type === 'state') && data.data) {
@@ -165,6 +168,7 @@ export function LiveProvider({ children }) {
       summary,
       location,
       outdoorCurrent,
+      forecast,
       outdoorPulse,
       connection,
       lastUpdated,
@@ -177,6 +181,7 @@ export function LiveProvider({ children }) {
       summary,
       location,
       outdoorCurrent,
+      forecast,
       outdoorPulse,
       connection,
       lastUpdated,

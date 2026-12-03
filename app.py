@@ -34,7 +34,9 @@ from aiohttp import ClientSession, ClientTimeout, web
 from qubopy import QuboAuth, QuboClient, QuboMqttEvent, QuboMqttListener
 from qubopy.devices import QuboAirPurifier
 
+import forecast as forecast_model
 import night_air
+from forecast_store import FORECAST_SCHEMA, ForecastStoreMixin
 from aqi_auth import (
     SESSION_COOKIE,
     auth_enabled,
@@ -144,7 +146,8 @@ CREATE TABLE IF NOT EXISTS weather (
     fetched_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_weather_hour ON weather(hour);
-"""
+
+""" + FORECAST_SCHEMA
 
 
 def utc_iso(ts: float | None = None) -> str:
@@ -172,7 +175,7 @@ def parse_pm25(params: Any) -> int | None:
     return None
 
 
-class Store:
+class Store(ForecastStoreMixin):
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path, timeout=10)
@@ -181,6 +184,7 @@ class Store:
         self.conn.execute("PRAGMA busy_timeout=10000")
         self.conn.executescript(SCHEMA)
         self.conn.commit()
+        self.ensure_forecast_columns()
 
     def close(self) -> None:
         self.conn.close()
@@ -430,6 +434,8 @@ class Hub:
     def __init__(self, store: Store) -> None:
         self.store = store
         self.subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        # Shadow forecast: restored on restart, recomputed only on a new minute.
+        self.forecast: dict[str, Any] | None = store.latest_forecast()
         self.status: dict[str, Any] = {
             "mqtt": "connecting", "subscribed": False, "last_event_at": None,
             "last_refresh_at": None, "last_error": None, "started_at": utc_iso(),
@@ -442,10 +448,33 @@ class Hub:
             except asyncio.QueueFull:
                 pass
 
+    def refresh_forecast(self, minute: int | None = None) -> dict[str, Any] | None:
+        """Recompute the shadow forecast once per minute, never per MQTT sample."""
+        # An early sample in a minute can legitimately be unavailable (not
+        # enough contiguous points yet); later samples must get a fresh try.
+        if (minute is not None and self.forecast
+                and self.forecast.get("at_minute") == minute
+                and self.forecast.get("available")):
+            return self.forecast
+        # Use the reading's minute as the model clock: predict() stamps the
+        # result from the same value, so the guard above and the logged
+        # forecast cannot disagree across a minute boundary.
+        result = forecast_model.predict(
+            self.store.history(2, 500), minute if minute is not None else None
+        )
+        if result.get("available"):
+            self.store.log_forecast(result)
+        self.forecast = result
+        return result
+
     def add_reading(self, pm25: int, source: str, state: dict[str, Any]) -> dict[str, Any]:
         row = self.store.record(pm25, source, state)
+        current = self.refresh_forecast(row["minute"])
         self.status["last_event_at"] = utc_iso()
-        self.publish({"type": "reading", "data": row, "status": self.snapshot()})
+        self.publish({
+            "type": "reading", "data": row,
+            "forecast": current, "status": self.snapshot(),
+        })
         return row
 
     def update_state(self, state: dict[str, Any]) -> None:
@@ -459,6 +488,7 @@ class Hub:
             "summary_24h": self.store.summary(24),
             "location": self.store.location(),
             "outdoor_current": self.store.get_setting("outdoor_current"),
+            "forecast": self.forecast,
         }
 
     def health(self) -> dict[str, Any]:
@@ -1114,6 +1144,16 @@ async def handle_insights_api(request: web.Request) -> web.Response:
     })
 
 
+async def handle_forecast(request: web.Request) -> web.Response:
+    """Shadow forecast + its live error scores. Never influences the device."""
+    hub: Hub = request.app["hub"]
+    return web.json_response({
+        "current": hub.forecast,
+        "accuracy": hub.store.forecast_accuracy(24),
+        "recent": hub.store.recent_forecasts(24),
+    })
+
+
 async def handle_hypothesis(request: web.Request) -> web.Response:
     """Night Air Lab: timing evidence for the post-sunset infiltration theory."""
     hub: Hub = request.app["hub"]
@@ -1291,6 +1331,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/history", handle_history)
     app.router.add_get("/api/outdoor", handle_outdoor)
     app.router.add_get("/api/insights", handle_insights_api)
+    app.router.add_get("/api/forecast", handle_forecast)
     app.router.add_get("/api/hypothesis", handle_hypothesis)
     app.router.add_get("/api/location", handle_location_get)
     app.router.add_post("/api/location", handle_location_post)

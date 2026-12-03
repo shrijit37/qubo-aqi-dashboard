@@ -82,6 +82,43 @@ indoor-vs-outdoor insights.
   last real reading. Ages keep ticking without a network call. A successful
   reconnect re-fetches `/api/latest`, reopens the SSE stream and clears the
   stale markers automatically; a network failure never signs the user out.
+- **Shadow forecast** (Dashboard): a damped 30-minute robust trend predicts
+  PM2.5 for the next 60 minutes and converts it with the same EPA table as the
+  live badge. The card hedges on purpose: "Trending down — could reach
+  moderate in ~12 min" only when a lower AQI band is actually crossed, with
+  "no band change expected", "may worsen", or "holding" otherwise. Predictions
+  go to `forecast_log` once per minute and are scored against the later
+  per-minute averages at every 5 minutes from 5 to 60 min; `/api/forecast`
+  exposes the errors (including a distinct 15-minute count) and the
+  improvement hit rate. It never controls the purifier.
+
+## Shadow forecast
+
+This is instrumentation for the learning plan, not a trained controller.
+`forecast.py` is pure standard library: a Theil–Sen slope over the newest
+contiguous 30-minute window, clamped and damped so a sensor spike or a single
+breakpoint edge cannot create a dramatic forecast. A gap over two minutes ends
+the window and the forecast falls back to "collecting data" until enough fresh
+minutes accumulate. Each minute's forecast is stored with its AQI band target;
+`forecast_store.py` later compares those points with the minute averages that
+really arrived and reports MAE per horizon plus whether a predicted band
+improvement happened around the forecast minute from an above-target starting
+band (two consecutive minutes required, with gaps preserved).
+
+Two limits are deliberate and documented: the model has seen only one fan speed
+(`manual`, speed 3), so it cannot attribute changes to the purifier, and the
+current history covers only two calendar days. On that first 26-hour sample the
+15-minute MAE was ~15 µg/m³ — no better than simple persistence — and only
+about half of predicted band improvements actually occurred near the predicted
+minute, so the card
+shows the error alongside the headline instead of hiding it. Use the logged
+errors, not the headline, as the signal for whether learning is viable. See
+`plan.md`, Part 2.
+
+Run the model tests with `python3 -m unittest discover -s tests -p 'test_forecast*.py'`.
+Re-score past data (dry run by default) with
+`python3 scripts/backfill_forecast.py --db test.sqlite3 --hours 48`; add
+`--write` to persist the historical predictions in `forecast_log`.
 
 ## Staging deployment
 

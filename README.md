@@ -74,10 +74,10 @@ indoor-vs-outdoor insights.
   labels) cannot be selected, copied, or long-pressed into a context menu;
   form fields still support normal selection and editing, and scrolling,
   keyboard operation and keyboard-initiated context menus are unchanged.
-  Pinch-zoom remains enabled at every width — blocking it is an accessibility
-  regression. The viewport tag no longer carries `maximum-scale` or
-  `user-scalable=no`; the hardening is for accidental app-like taps, not for
-  blocking assistive technology.
+  Pinch-zoom is disabled where the browser allows it (Android Chrome);
+  **iOS Safari deliberately ignores `user-scalable=no`** for accessibility, so
+  pinch-zoom still works there. That is an accepted trade-off — the hardening
+  is for accidental app-like taps, not for blocking assistive technology.
 - **Offline freshness**: cached readings stay available, but the offline banner,
   hero badge and Insights header say `Cached · not live` with the age of the
   last real reading. Ages keep ticking without a network call. A successful
@@ -120,7 +120,7 @@ These are device/browser checks that cannot be covered by the Python unit tests:
   that long-pressing a reading or chart shows no selection/copy handles or
   context menu, that the login/location fields still allow select-all and
   editing, that scrolling and keyboard navigation still work, and that
-  pinch-zoom still enlarges the app (accessibility must not be suppressed).
+  pinch-zoom does not enlarge the app.
 - **Offline freshness**: with the app open, switch off the network. The banner
   must read `Offline · cached readings from HH:MM (…) — not live`, the age must
   increase over time, and the dashboard/Insights must show `Cached · not live`.

@@ -88,7 +88,9 @@ branch policy on the `production` environment that allows only `master`.
 Required reviewers are optional and add an approval step to every `master`
 push. A branch can edit its own workflow copy, but it
 cannot bypass the environment's branch policy or its secrets. Remove any old
-repository-level `COOLIFY_PROD_APP_UUID`; it is no longer used.
+repository-level `COOLIFY_PROD_APP_UUID` or `COOLIFY_PROD_TOKEN`; neither is
+used by the workflow, and leaving them set could mask a missing environment
+secret.
 
 The deployment API base URL is pinned to the trusted HTTPS host in both
 workflows. It is deliberately not configurable through a repository variable:

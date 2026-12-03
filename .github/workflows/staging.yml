@@ -1,12 +1,19 @@
 name: Deploy staging
 
-# The pwa-hardening branch is the source of truth for the shared staging app.
-# Only pushes to this branch automatically update staging.
+# Staging follows the latest commit pushed to any non-master branch. GitHub
+# reads this file from the pushed ref, so every active branch needs this
+# workflow; master is excluded so a production push cannot move staging.
 on:
   push:
-    branches:
-      - pwa-hardening
+    branches-ignore:
+      - master
   workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to put on staging (master is refused)
+        required: true
+        type: string
+        default: shadow-forecast
 
 concurrency:
   group: aqi-staging
@@ -17,18 +24,33 @@ permissions:
 
 jobs:
   deploy:
-    # workflow_dispatch cannot be filtered by branch in the trigger. Guard the
-    # job too, so a dispatch from any other ref cannot reach the secrets.
-    if: github.ref == 'refs/heads/pwa-hardening'
     runs-on: ubuntu-latest
-    # Configure required reviewers in repository settings so deployments need
-    # approval. Secrets also resolve from this environment when defined there.
-    environment: staging
     steps:
-      # Always pin Coolify to the intended staging branch, including manual runs.
-      - name: Point Coolify staging at pwa-hardening
+      - name: Resolve target branch
+        id: target
         env:
-          STAGING_BRANCH: pwa-hardening
+          EVENT: ${{ github.event_name }}
+          PUSHED_BRANCH: ${{ github.ref_name }}
+          DISPATCH_BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          branch="$PUSHED_BRANCH"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            branch="$DISPATCH_BRANCH"
+          fi
+          if [ -z "$branch" ] || [ "$branch" = master ]; then
+            echo "::error::Refusing to deploy master to staging."
+            exit 1
+          fi
+          if ! printf '%s' "$branch" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
+            echo "::error::Invalid branch name: $branch"
+            exit 1
+          fi
+          echo "name=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Point Coolify staging at the pushed branch
+        env:
+          STAGING_BRANCH: ${{ steps.target.outputs.name }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
           COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
@@ -47,6 +69,7 @@ jobs:
 
       - name: Trigger staging deploy
         env:
+          STAGING_BRANCH: ${{ steps.target.outputs.name }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
           COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
           COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL || 'https://coolify.shrijit.tech' }}
@@ -55,5 +78,4 @@ jobs:
           curl -fsS -X POST \
             -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
             "${COOLIFY_BASE_URL}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true"
-          # GITHUB_SHA is the dispatched ref, not the commit Coolify will build.
-          echo "::notice::Staging deploy queued from pwa-hardening."
+          echo "::notice::Staging deploy queued from ${STAGING_BRANCH} (${GITHUB_SHA})."

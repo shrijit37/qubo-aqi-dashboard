@@ -34,6 +34,10 @@ export default function Dashboard() {
   const [, forceTick] = useState(0)
   const mounted = useRef(true)
   const cachePayload = useRef(null)
+  // The key whose rows are actually in `history`. Until a fetch (or cached
+  // fallback) for the selected window completes, do not persist old rows under
+  // the new key.
+  const [loadedKey, setLoadedKey] = useState(null)
 
   const cacheKey = `history:${windowHours}`
 
@@ -49,6 +53,7 @@ export default function Dashboard() {
       if (latest.latest) setLocalLatest(latest.latest)
       if (latest.summary_24h) setLocalSummary(latest.summary_24h)
       setHistory(hist.readings || [])
+      setLoadedKey(cacheKey)
     } catch (error) {
       if (!mounted.current) return
       console.warn('poll failed', error)
@@ -57,6 +62,7 @@ export default function Dashboard() {
         if (cached.latest) setLocalLatest(cached.latest)
         if (cached.summary) setLocalSummary(cached.summary)
         if (Array.isArray(cached.readings)) setHistory(cached.readings)
+        setLoadedKey(cacheKey)
       }
     }
   }, [windowHours, cacheKey])
@@ -90,10 +96,10 @@ export default function Dashboard() {
   }, [])
 
   useEffect(() => {
-    if (!history.length) return undefined
+    if (!history.length || loadedKey !== cacheKey) return undefined
     const timer = setTimeout(persistHistory, 2000)
     return () => clearTimeout(timer)
-  }, [history, localLatest, localSummary, cacheKey, persistHistory])
+  }, [history, localLatest, localSummary, cacheKey, loadedKey, persistHistory])
 
   useEffect(() => {
     window.addEventListener('pagehide', persistHistory)

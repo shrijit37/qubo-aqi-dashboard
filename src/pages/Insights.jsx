@@ -30,7 +30,8 @@ export default function Insights() {
   } = useLive()
   const online = useOnlineStatus()
   const now = useNow()
-  const cached = connection !== 'live'
+  // A cold first load has no saved reading, so it must not claim to show one.
+  const cached = connection !== 'live' && Boolean(lastUpdated)
   const [insights, setInsights] = useState({})
   const [outdoor, setOutdoor] = useState(null)
   const [indoorRows, setIndoorRows] = useState([])

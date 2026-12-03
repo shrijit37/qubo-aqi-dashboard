@@ -27,37 +27,37 @@ const isShell = (url) => (
   isImage(url)
 )
 
-async function cacheFirst(request) {
+// Runtime writes must be attached to the fetch event: a worker can be
+// terminated as soon as respondWith settles, leaving the cache stale forever.
+const store = (event, key, response) => event.waitUntil(
+  caches.open(CACHE).then((cache) => cache.put(key, response.clone()))
+)
+
+async function cacheFirst(request, event) {
   const cached = await caches.match(request)
   if (cached) return cached
   const response = await fetch(request)
-  if (response.ok) {
-    const cache = await caches.open(CACHE)
-    cache.put(request, response.clone())
-  }
+  if (response.ok) store(event, request, response)
   return response
 }
 
-async function staleWhileRevalidate(request) {
+async function staleWhileRevalidate(request, event) {
   const cached = await caches.match(request)
   const network = fetch(request)
     .then((response) => {
-      if (response.ok) {
-        caches.open(CACHE).then((cache) => cache.put(request, response.clone()))
-      }
+      if (response.ok) store(event, request, response)
       return response
     })
     .catch(() => null)
   return cached || (await network) || new Response('', { status: 504 })
 }
 
-async function navigationResponse(request) {
+async function navigationResponse(request, event) {
   const network = fetch(request).catch(() => null)
   const timeout = new Promise((resolve) => setTimeout(() => resolve(null), NAVIGATION_TIMEOUT_MS))
   const response = await Promise.race([network, timeout])
   if (response && response.ok) {
-    const copy = response.clone()
-    caches.open(CACHE).then((cache) => cache.put('/', copy))
+    store(event, '/', response)
     return response
   }
   return (await caches.match('/')) || (await caches.match(OFFLINE_URL)) || Response.error()
@@ -114,17 +114,17 @@ self.addEventListener('fetch', (event) => {
   if (bypass(request, url)) return
 
   if (request.mode === 'navigate') {
-    event.respondWith(navigationResponse(request))
+    event.respondWith(navigationResponse(request, event))
     return
   }
 
   if (isAsset(url)) {
-    event.respondWith(cacheFirst(request))
+    event.respondWith(cacheFirst(request, event))
     return
   }
 
   if (isShell(url)) {
-    event.respondWith(staleWhileRevalidate(request))
+    event.respondWith(staleWhileRevalidate(request, event))
   }
   // Everything else goes straight to the network and is never persisted.
 })

@@ -87,13 +87,16 @@ export default function Dashboard() {
 
   const persistHistory = useCallback(() => {
     const payload = cachePayload.current
-    if (!mounted.current || !payload || !payload.readings.length) return
+    if (
+      !mounted.current || !payload || !payload.readings.length
+      || payload.cacheKey !== loadedKey
+    ) return
     writeCache(payload.cacheKey, {
       readings: payload.readings.slice(-MAX_CACHED_ROWS),
       latest: payload.latest,
       summary: payload.summary,
     })
-  }, [])
+  }, [loadedKey])
 
   useEffect(() => {
     if (!history.length || loadedKey !== cacheKey) return undefined

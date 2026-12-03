@@ -13,7 +13,7 @@ const INSIGHTS_CACHE = 'insights'
 // Keep the full 7-day window fetched by getHistoryFull() (one reading per
 // minute ≈ 10,080 rows) so the offline heat map still covers every hour it
 // claims to, and "Cleanest hour" is computed from the same window.
-const MAX_CACHED_ROWS = 10_000
+const MAX_CACHED_ROWS = 10_100
 
 const HOURS = [6, 24, 168]
 

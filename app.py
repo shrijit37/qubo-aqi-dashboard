@@ -34,6 +34,9 @@ from aiohttp import ClientSession, ClientTimeout, web
 from qubopy import QuboAuth, QuboClient, QuboMqttEvent, QuboMqttListener
 from qubopy.devices import QuboAirPurifier
 
+import forecast as forecast_model
+import night_air
+from forecast_store import FORECAST_SCHEMA, ForecastStoreMixin
 from aqi_auth import (
     SESSION_COOKIE,
     auth_enabled,
@@ -57,6 +60,7 @@ STATIC_DIR = Path(os.getenv("STATIC_DIR", str(Path(__file__).parent / "dist")))
 PORT = int(os.getenv("PORT", "3000"))
 REFRESH_INTERVAL = max(10, int(os.getenv("REFRESH_INTERVAL", "30")))
 OPENMETEO_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 
 CSP = (
@@ -77,6 +81,13 @@ LOGIN_WINDOW_SECONDS = 300
 LOGIN_MAX_FAILURES = 10
 LOGIN_MAX_KEYS = 4096
 
+ALLOWED_ORIGINS = tuple(
+    value.strip().lower()
+    for value in os.getenv("AQI_ALLOWED_ORIGINS", "").split(",")
+    if value.strip()
+)
+OVERFLOW_FAILURE_KEY = "addr|__overflow__"
+
 def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
     """CIDRs whose X-Forwarded-For may be trusted (never inferred from privacy)."""
     networks = []
@@ -90,12 +101,6 @@ def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
             LOG.warning("Ignoring invalid AQI_TRUSTED_PROXIES entry: %s", entry)
     return tuple(networks)
 
-
-ALLOWED_ORIGINS = tuple(
-    value.strip().lower()
-    for value in os.getenv("AQI_ALLOWED_ORIGINS", "").split(",")
-    if value.strip()
-)
 
 TRUSTED_PROXIES = _trusted_proxy_networks()
 if not TRUSTED_PROXIES:
@@ -137,7 +142,19 @@ CREATE TABLE IF NOT EXISTS outdoor (
     fetched_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_outdoor_hour ON outdoor(hour);
-"""
+
+CREATE TABLE IF NOT EXISTS weather (
+    hour        INTEGER PRIMARY KEY,
+    temp        REAL,
+    rh          REAL,
+    pressure    REAL,
+    wind_speed  REAL,
+    wind_dir    REAL,
+    fetched_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_weather_hour ON weather(hour);
+
+""" + FORECAST_SCHEMA
 
 
 def utc_iso(ts: float | None = None) -> str:
@@ -165,7 +182,7 @@ def parse_pm25(params: Any) -> int | None:
     return None
 
 
-class Store:
+class Store(ForecastStoreMixin):
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path, timeout=10)
@@ -174,6 +191,7 @@ class Store:
         self.conn.execute("PRAGMA busy_timeout=10000")
         self.conn.executescript(SCHEMA)
         self.conn.commit()
+        self.ensure_forecast_columns()
 
     def close(self) -> None:
         self.conn.close()
@@ -342,16 +360,26 @@ class Store:
         loc = {"name": name, "latitude": round(lat, 6), "longitude": round(lon, 6)}
         self.set_setting("location", loc)
         self.conn.execute("DELETE FROM outdoor")
+        self.conn.execute("DELETE FROM weather")
+        # Only outdoor data is location-specific; the forecast is fitted and
+        # scored from indoor readings, which this change does not touch.
         self.set_setting("outdoor_current", None)
         self.conn.commit()
         return loc
 
     def upsert_outdoor(self, hour: int, pm25: float | None, us_aqi: float | None, pm10: float | None) -> None:
-        self.conn.execute(
+        self.upsert_outdoor_batch([(hour, pm25, us_aqi, pm10)])
+
+    def upsert_outdoor_batch(self, rows: list[tuple]) -> None:
+        """One transaction per refresh instead of one fsync per hour."""
+        if not rows:
+            return
+        fetched_at = utc_iso()
+        self.conn.executemany(
             "INSERT INTO outdoor(hour, pm25, us_aqi, pm10, fetched_at) VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(hour) DO UPDATE SET pm25 = excluded.pm25, us_aqi = excluded.us_aqi, "
             "pm10 = excluded.pm10, fetched_at = excluded.fetched_at",
-            (hour, pm25, us_aqi, pm10, utc_iso()),
+            [(*row, fetched_at) for row in rows],
         )
         self.conn.commit()
 
@@ -371,6 +399,36 @@ class Store:
             }
             for r in rows
         ]
+
+    def upsert_weather(
+        self, hour: int, temp: float | None, rh: float | None,
+        pressure: float | None, wind_speed: float | None, wind_dir: float | None,
+    ) -> None:
+        self.upsert_weather_batch([(hour, temp, rh, pressure, wind_speed, wind_dir)])
+
+    def upsert_weather_batch(self, rows: list[tuple]) -> None:
+        """Write a whole refresh in one transaction instead of one fsync per hour."""
+        if not rows:
+            return
+        fetched_at = utc_iso()
+        self.conn.executemany(
+            "INSERT INTO weather(hour, temp, rh, pressure, wind_speed, wind_dir, fetched_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(hour) DO UPDATE SET temp = excluded.temp, rh = excluded.rh, "
+            "pressure = excluded.pressure, wind_speed = excluded.wind_speed, "
+            "wind_dir = excluded.wind_dir, fetched_at = excluded.fetched_at",
+            [(*row, fetched_at) for row in rows],
+        )
+        self.conn.commit()
+
+    def weather_history(self, hours: float) -> list[dict[str, Any]]:
+        now = int(time.time())
+        rows = self.conn.execute(
+            # Exclude future forecast hours: only elapsed sunsets may be scored.
+            "SELECT * FROM weather WHERE hour >= ? AND hour <= ? ORDER BY hour ASC",
+            (int(now - hours * 3600), now),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def outdoor_summary(self, hours: float = 24) -> dict[str, Any]:
         row = self.conn.execute(
@@ -404,6 +462,8 @@ class Hub:
     def __init__(self, store: Store) -> None:
         self.store = store
         self.subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        # Shadow forecast: restored on restart, recomputed only on a new minute.
+        self.forecast: dict[str, Any] | None = store.latest_forecast()
         self.status: dict[str, Any] = {
             "mqtt": "connecting", "subscribed": False, "last_event_at": None,
             "last_refresh_at": None, "last_error": None, "started_at": utc_iso(),
@@ -416,10 +476,33 @@ class Hub:
             except asyncio.QueueFull:
                 pass
 
+    def refresh_forecast(self, minute: int | None = None) -> dict[str, Any] | None:
+        """Recompute the shadow forecast once per minute, never per MQTT sample."""
+        # An early sample in a minute can legitimately be unavailable (not
+        # enough contiguous points yet); later samples must get a fresh try.
+        if (minute is not None and self.forecast
+                and self.forecast.get("at_minute") == minute
+                and self.forecast.get("available")):
+            return self.forecast
+        # Use the reading's minute as the model clock: predict() stamps the
+        # result from the same value, so the guard above and the logged
+        # forecast cannot disagree across a minute boundary.
+        result = forecast_model.predict(
+            self.store.history(2, 500), minute if minute is not None else None
+        )
+        if result.get("available"):
+            self.store.log_forecast(result)
+        self.forecast = result
+        return result
+
     def add_reading(self, pm25: int, source: str, state: dict[str, Any]) -> dict[str, Any]:
         row = self.store.record(pm25, source, state)
+        current = self.refresh_forecast(row["minute"])
         self.status["last_event_at"] = utc_iso()
-        self.publish({"type": "reading", "data": row, "status": self.snapshot()})
+        self.publish({
+            "type": "reading", "data": row,
+            "forecast": current, "status": self.snapshot(),
+        })
         return row
 
     def update_state(self, state: dict[str, Any]) -> None:
@@ -433,6 +516,7 @@ class Hub:
             "summary_24h": self.store.summary(24),
             "location": self.store.location(),
             "outdoor_current": self.store.get_setting("outdoor_current"),
+            "forecast": self.forecast,
         }
 
     def health(self) -> dict[str, Any]:
@@ -558,41 +642,94 @@ async def supervisor(hub: Hub, stop: asyncio.Event) -> None:
         delay = min(delay * 2, 60)
 
 
-async def fetch_outdoor(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> bool:
+async def _refresh_cams(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> None:
     params = {
         "latitude": loc["latitude"], "longitude": loc["longitude"],
         "current": "pm2_5,us_aqi,pm10", "hourly": "pm2_5,us_aqi",
-        "past_hours": "48", "forecast_hours": "1", "timeformat": "unixtime", "timezone": "UTC",
+        "past_hours": "168", "forecast_hours": "1", "timeformat": "unixtime", "timezone": "UTC",
+    }
+    async with session.get(OPENMETEO_URL, params=params, timeout=ClientTimeout(total=25)) as resp:
+        resp.raise_for_status()
+        data = await resp.json()
+    hourly = data.get("hourly") or {}
+    times = hourly.get("time") or []
+    rows = []
+    for i, ts in enumerate(times):
+        hour = int(ts) // 3600 * 3600
+        if hour < time.time() - 169 * 3600:
+            continue
+        rows.append((
+            hour,
+            (hourly.get("pm2_5") or [None] * len(times))[i],
+            (hourly.get("us_aqi") or [None] * len(times))[i],
+            (hourly.get("pm10") or [None] * len(times))[i],
+        ))
+    hub.store.upsert_outdoor_batch(rows)
+    current = data.get("current")
+    if current:
+        hub.store.set_setting("outdoor_current", {
+            "pm25": current.get("pm2_5"), "us_aqi": current.get("us_aqi"),
+            "pm10": current.get("pm10"), "time": current.get("time"), "fetched_at": utc_iso(),
+        })
+    hub.status["outdoor_last_fetch"] = utc_iso()
+    hub.status.pop("outdoor_error", None)  # a later success clears a past failure
+    LOG.info("Outdoor data refreshed for %s", loc.get("name"))
+
+
+async def fetch_outdoor(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> bool:
+    # The two Open-Meteo calls are independent; run them together so saving a
+    # location never waits 25 s + 25 s. fetch_weather handles its own errors.
+    try:
+        outdoor_result, _ = await asyncio.gather(
+            _refresh_cams(hub, session, loc),
+            fetch_weather(hub, session, loc),
+            return_exceptions=True,
+        )
+        if isinstance(outdoor_result, BaseException):
+            hub.status["outdoor_error"] = str(outdoor_result)
+            LOG.warning("Open-Meteo fetch failed: %s", outdoor_result)
+            return False
+        return True
+    finally:
+        # Publish after both calls finish, so weather state changes are never
+        # left unseen even if one of the requests failed.
+        hub.publish({"type": "outdoor", "status": hub.snapshot()})
+
+
+async def fetch_weather(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> bool:
+    """Hourly outside temperature/humidity/wind, used by the Night Air Lab."""
+    params = {
+        "latitude": loc["latitude"], "longitude": loc["longitude"],
+        "hourly": "temperature_2m,relative_humidity_2m,pressure_msl,wind_speed_10m,wind_direction_10m",
+        "past_days": "7", "forecast_days": "1",
+        "timeformat": "unixtime", "timezone": "UTC",
     }
     try:
-        async with session.get(OPENMETEO_URL, params=params, timeout=ClientTimeout(total=25)) as resp:
+        async with session.get(WEATHER_URL, params=params, timeout=ClientTimeout(total=25)) as resp:
             resp.raise_for_status()
             data = await resp.json()
         hourly = data.get("hourly") or {}
         times = hourly.get("time") or []
+        rows = []
         for i, ts in enumerate(times):
             hour = int(ts) // 3600 * 3600
-            if hour < time.time() - 49 * 3600:
+            if hour < time.time() - 169 * 3600:
                 continue
-            hub.store.upsert_outdoor(
-                hour,
-                (hourly.get("pm2_5") or [None] * len(times))[i],
-                (hourly.get("us_aqi") or [None] * len(times))[i],
-                (hourly.get("pm10") or [None] * len(times))[i],
-            )
-        current = data.get("current")
-        if current:
-            hub.store.set_setting("outdoor_current", {
-                "pm25": current.get("pm2_5"), "us_aqi": current.get("us_aqi"),
-                "pm10": current.get("pm10"), "time": current.get("time"), "fetched_at": utc_iso(),
-            })
-        hub.status["outdoor_last_fetch"] = utc_iso()
-        LOG.info("Outdoor data refreshed for %s", loc.get("name"))
-        hub.publish({"type": "outdoor", "status": hub.snapshot()})
+            def value(key: str) -> float | None:
+                values = hourly.get(key) or [None] * len(times)
+                v = values[i] if i < len(values) else None
+                return float(v) if v is not None else None
+            rows.append((
+                hour, value("temperature_2m"), value("relative_humidity_2m"),
+                value("pressure_msl"), value("wind_speed_10m"), value("wind_direction_10m"),
+            ))
+        hub.store.upsert_weather_batch(rows)
+        hub.status["weather_last_fetch"] = utc_iso()
+        hub.status.pop("weather_error", None)
         return True
     except Exception as exc:  # noqa: BLE001
-        hub.status["outdoor_error"] = str(exc)
-        LOG.warning("Open-Meteo fetch failed: %s", exc)
+        hub.status["weather_error"] = str(exc)
+        LOG.warning("Open-Meteo weather fetch failed: %s", exc)
         return False
 
 
@@ -633,22 +770,6 @@ def request_is_https(request: web.Request) -> bool:
     # proxy. A client-supplied leftmost value could otherwise claim https.
     forwarded = request.headers.get("X-Forwarded-Proto", "").split(",")[-1].strip().lower()
     return forwarded == "https"
-
-
-def _split_host_port(host: str) -> tuple[str, str | None]:
-    """Split a Host header into hostname and explicit port (IPv6-aware)."""
-    host = (host or "").strip().lower()
-    if host.startswith("["):
-        end = host.find("]")
-        if end < 0:
-            return host, None
-        remainder = host[end + 1:]
-        port = remainder[1:] if remainder.startswith(":") else None
-        return host[1:end], port or None
-    if ":" in host:
-        name, port = host.rsplit(":", 1)
-        return name, port or None
-    return host, None
 
 
 def same_origin_request(request: web.Request) -> bool:
@@ -717,11 +838,6 @@ def same_origin_request(request: web.Request) -> bool:
     )
 
 
-def trusted_tls_proxy(request: web.Request) -> bool:
-    """True when a configured proxy terminated TLS for a plain-HTTP request."""
-    return not request.secure and request_is_https(request) and trusted_peer(request)
-
-
 def client_address(request: web.Request) -> str:
     """Rate-limit key that can only be overridden by a configured proxy.
 
@@ -746,20 +862,6 @@ def client_address(request: web.Request) -> str:
     return peer
 
 
-def is_infrastructure_address(value: str) -> bool:
-    """True only when an XFF entry is an explicitly configured proxy hop.
-
-    Private ranges are *not* skipped. A real client can itself be on a private
-    network; treating all RFC1918 addresses as infrastructure would discard the
-    client the trusted edge appended and fall back to a spoofable prefix.
-    """
-    try:
-        ip = ipaddress.ip_address(value)
-    except ValueError:
-        return True
-    return any(ip in network for network in TRUSTED_PROXIES)
-
-
 def session_version(request: web.Request) -> int:
     """Return the authoritative revocation generation for signed sessions.
 
@@ -777,23 +879,6 @@ def session_version(request: web.Request) -> int:
         return int(request.app.get("session_version", 0))
     except (TypeError, ValueError):
         return 0
-
-
-def session_active(request: web.Request) -> bool:
-    """Side-effect-free session check for long-lived stream revalidation.
-
-    ``current_session`` throttles and clears failure buckets for Basic clients.
-    Revalidating an open stream must not mutate that state, or the stream would
-    keep cancelling its own lockout.
-    """
-    authorization = request.headers.get("Authorization", "")
-    if authorization.startswith("Basic "):
-        return basic_token_matches(authorization)
-    payload = verify_session_token(
-        request.cookies.get(SESSION_COOKIE),
-        min_version=session_version(request),
-    )
-    return bool(payload and payload.get("sub") == os.getenv("AQI_USERNAME"))
 
 
 def current_session(request: web.Request) -> dict[str, Any] | None:
@@ -822,6 +907,66 @@ def current_session(request: web.Request) -> dict[str, Any] | None:
     return None
 
 
+def _split_host_port(host: str) -> tuple[str, str | None]:
+    """Split a Host header into hostname and explicit port (IPv6-aware)."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        if end < 0:
+            return host, None
+        remainder = host[end + 1:]
+        port = remainder[1:] if remainder.startswith(":") else None
+        return host[1:end], port or None
+    if ":" in host:
+        name, port = host.rsplit(":", 1)
+        return name, port or None
+    return host, None
+
+def trusted_tls_proxy(request: web.Request) -> bool:
+    """True when a configured proxy terminated TLS for a plain-HTTP request."""
+    return not request.secure and request_is_https(request) and trusted_peer(request)
+
+def is_infrastructure_address(value: str) -> bool:
+    """True only when an XFF entry is an explicitly configured proxy hop.
+
+    Private ranges are *not* skipped. A real client can itself be on a private
+    network; treating all RFC1918 addresses as infrastructure would discard the
+    client the trusted edge appended and fall back to a spoofable prefix.
+    """
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return True
+    return any(ip in network for network in TRUSTED_PROXIES)
+
+def session_active(request: web.Request) -> bool:
+    """Side-effect-free session check for long-lived stream revalidation.
+
+    ``current_session`` throttles and clears failure buckets for Basic clients.
+    Revalidating an open stream must not mutate that state, or the stream would
+    keep cancelling its own lockout.
+    """
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Basic "):
+        return basic_token_matches(authorization)
+    payload = verify_session_token(
+        request.cookies.get(SESSION_COOKIE),
+        min_version=session_version(request),
+    )
+    return bool(payload and payload.get("sub") == os.getenv("AQI_USERNAME"))
+
+def address_failure_key(address: str) -> str:
+    """Bucket that also bounds password spraying across many usernames."""
+    return f"addr|{address}"
+
+def _throttle_keys(key: str, address: str | None) -> tuple[str, ...]:
+    return (key,) if address is None else (key, address_failure_key(address))
+
+def stream_session_active(request: web.Request) -> bool:
+    """Long-lived streams must not outlive their session or its revocation."""
+    return not auth_enabled() or session_active(request)
+
+
 def failure_key(address: str, username: str | None) -> str:
     """Per-address, per-account throttle key (unknown accounts share a bucket)."""
     return f"{address}|{username or '*'}"
@@ -834,18 +979,6 @@ def _prune_login_failures(now: float) -> None:
             _LOGIN_FAILURES[address] = recent
         else:
             _LOGIN_FAILURES.pop(address, None)
-
-
-def address_failure_key(address: str) -> str:
-    """Bucket that also bounds password spraying across many usernames."""
-    return f"addr|{address}"
-
-
-OVERFLOW_FAILURE_KEY = "addr|__overflow__"
-
-
-def _throttle_keys(key: str, address: str | None) -> tuple[str, ...]:
-    return (key,) if address is None else (key, address_failure_key(address))
 
 
 def login_rate_limited(key: str, address: str | None = None) -> bool:
@@ -1148,6 +1281,8 @@ async def handle_history(request: web.Request) -> web.Response:
         # 168 hours of one-minute readings is ~10,080 rows; allow a small
         # margin so a 7-day fetch is not silently truncated at the newest end.
         limit = min(max(int(request.query.get("limit", "10100")), 1), 10100)
+        if not 0.02 <= hours <= 720:  # NaN passes min/max but breaks history()
+            raise web.HTTPBadRequest(reason="Invalid hours or limit")
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(reason="Invalid hours or limit")
     rows = hub.store.history(hours, limit)
@@ -1158,6 +1293,8 @@ async def handle_outdoor(request: web.Request) -> web.Response:
     hub: Hub = request.app["hub"]
     try:
         hours = min(max(float(request.query.get("hours", "24")), 0.5), 168)
+        if not 0.5 <= hours <= 168:  # NaN passes min/max but breaks history()
+            raise web.HTTPBadRequest(reason="Invalid hours")
     except (TypeError, ValueError):
         raise web.HTTPBadRequest(reason="Invalid hours")
     return web.json_response({
@@ -1183,6 +1320,34 @@ async def handle_insights_api(request: web.Request) -> web.Response:
         "latest": hub.store.latest(),
         "location": hub.store.location(),
     })
+
+
+async def handle_forecast(request: web.Request) -> web.Response:
+    """Shadow forecast + its live error scores. Never influences the device."""
+    hub: Hub = request.app["hub"]
+    return web.json_response({
+        "current": hub.forecast,
+        "accuracy": hub.store.forecast_accuracy(24),
+        "recent": hub.store.recent_forecasts(24),
+    })
+
+
+async def handle_hypothesis(request: web.Request) -> web.Response:
+    """Night Air Lab: timing evidence for the post-sunset infiltration theory."""
+    hub: Hub = request.app["hub"]
+    try:
+        hours = min(max(float(request.query.get("hours", "48")), 6), 168)
+        if not 6 <= hours <= 168:  # rejects NaN, which slips past min/max
+            raise web.HTTPBadRequest(reason="Invalid hours")
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(reason="Invalid hours")
+    return web.json_response(night_air.analyze(
+        hub.store.history(hours, 10100),
+        hub.store.outdoor_history(hours),
+        hub.store.weather_history(hours),
+        hub.store.location(),
+        hours,
+    ))
 
 
 async def handle_location_get(request: web.Request) -> web.Response:
@@ -1227,6 +1392,8 @@ async def handle_location_post(request: web.Request) -> web.Response:
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise web.HTTPBadRequest(reason="Coordinates out of range")
     loc = hub.store.set_location(name, lat, lon)
+    # The shadow forecast is fitted and scored from indoor readings only, so
+    # changing the outdoor data location does not invalidate it.
     await fetch_outdoor(hub, request.app["outdoor_session"], loc)
     return web.json_response({"ok": True, "location": loc})
 
@@ -1246,11 +1413,6 @@ async def handle_export(request: web.Request) -> web.Response:
         text=out.getvalue(), content_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="aqi-readings.csv"'},
     )
-
-
-def stream_session_active(request: web.Request) -> bool:
-    """Long-lived streams must not outlive their session or its revocation."""
-    return not auth_enabled() or session_active(request)
 
 
 async def handle_stream(request: web.Request) -> web.StreamResponse:
@@ -1376,6 +1538,8 @@ def build_app() -> web.Application:
     app.router.add_get("/api/history", handle_history)
     app.router.add_get("/api/outdoor", handle_outdoor)
     app.router.add_get("/api/insights", handle_insights_api)
+    app.router.add_get("/api/forecast", handle_forecast)
+    app.router.add_get("/api/hypothesis", handle_hypothesis)
     app.router.add_get("/api/location", handle_location_get)
     app.router.add_post("/api/location", handle_location_post)
     app.router.add_get("/api/geocode", handle_geocode)

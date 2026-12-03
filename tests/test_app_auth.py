@@ -2,8 +2,10 @@ import asyncio
 import ipaddress
 import os
 import tempfile
+import sqlite3
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -723,6 +725,40 @@ class SessionSecretTests(unittest.TestCase):
             dashboard.ensure_session_secret(store)
             self.assertEqual(os.environ["AQI_SESSION_SECRET"], "x" * 40)
             self.assertEqual(store.values, {})
+
+
+class SessionVersionTests(unittest.TestCase):
+    def test_concurrent_increments_are_strictly_increasing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "aqi.sqlite3"
+
+            # Initialize the schema once, then give each worker its own
+            # connection to the same file, as separate processes would. A plain
+            # read-then-write would hand out duplicate +1 values here.
+            bootstrap = dashboard.Store(path)
+            bootstrap.close()
+
+            def worker(_):
+                store = object.__new__(dashboard.Store)
+                store.conn = sqlite3.connect(path, timeout=10, check_same_thread=False)
+                try:
+                    store.conn.execute("PRAGMA busy_timeout=10000")
+                    return [
+                        store.increment_setting_int("session_version", 1)
+                        for _ in range(6)
+                    ]
+                finally:
+                    store.close()
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = [value for chunk in pool.map(worker, range(4)) for value in chunk]
+            self.assertEqual(sorted(results), list(range(1, 25)))
+
+            verify = dashboard.Store(path)
+            try:
+                self.assertEqual(verify.get_setting("session_version", 0), 24)
+            finally:
+                verify.close()
 
 
 if __name__ == "__main__":

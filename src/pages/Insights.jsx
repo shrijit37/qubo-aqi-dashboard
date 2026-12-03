@@ -6,13 +6,11 @@ import { useLive } from '../hooks/useLive'
 import { useNow } from '../hooks/useNow'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import LineChart from '../components/LineChart'
+import NightAirLab from '../components/NightAirLab'
 import LocationModal from '../components/LocationModal'
 import StatBento from '../components/StatBento'
 
 const INSIGHTS_CACHE = 'insights'
-// Keep the full 7-day window fetched by getHistoryFull() (one reading per
-// minute ≈ 10,080 rows) so the offline heat map still covers every hour it
-// claims to, and "Cleanest hour" is computed from the same window.
 const MAX_CACHED_ROWS = 10_100
 
 const HOURS = [6, 24, 168]
@@ -380,6 +378,8 @@ export default function Insights() {
           <div className="empty">No data in this window yet.</div>
         )}
       </div>
+
+      <NightAirLab outdoorPulse={outdoorPulse} />
 
       <div className="card panel">
         <div className="panel-head">

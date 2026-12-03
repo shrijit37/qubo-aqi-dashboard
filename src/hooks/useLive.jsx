@@ -24,6 +24,7 @@ export function LiveProvider({ children }) {
   const [summary, setSummary] = useState(cached.current?.summary || null)
   const [location, setLocation] = useState(cached.current?.location || null)
   const [outdoorCurrent, setOutdoorCurrent] = useState(cached.current?.outdoorCurrent || null)
+  const [forecast, setForecast] = useState(cached.current?.forecast || null)
   const [outdoorPulse, setOutdoorPulse] = useState(0)
   const [connection, setConnection] = useState(
     () => (typeof navigator !== 'undefined' && navigator.onLine ? 'connecting' : 'offline'),
@@ -65,10 +66,14 @@ export function LiveProvider({ children }) {
       const nextSummary = data.summary_24h || source.summary_24h
       const nextPlace = data.location || source.location
       const nextOutdoor = data.outdoor_current || source.outdoor_current
+      // An explicit null (location change, unavailable snapshot) must clear
+      // the cached forecast, not fall through to the previous value.
+      const nextForecast = 'forecast' in data ? data.forecast : source.forecast
       if (nextLatest) { setLatest(nextLatest); patch.latest = nextLatest }
       if (nextSummary) { setSummary(nextSummary); patch.summary = nextSummary }
       if (nextPlace) { setLocation(nextPlace); patch.location = nextPlace }
       if (nextOutdoor) { setOutdoorCurrent(nextOutdoor); patch.outdoorCurrent = nextOutdoor }
+      if (nextForecast !== undefined) { setForecast(nextForecast); patch.forecast = nextForecast }
     }
 
     // Only a real reading event (or the initial /api/latest fetch) is a new
@@ -81,6 +86,12 @@ export function LiveProvider({ children }) {
       patch.latest = data.data
     }
     if (data.type === 'outdoor') setOutdoorPulse((value) => value + 1)
+    // A location change explicitly invalidates the forecast; allow a null
+    // payload here so the card cannot keep showing the previous place's trend.
+    if (data.type === 'forecast') {
+      setForecast(data.forecast)
+      patch.forecast = data.forecast
+    }
 
     if (Object.keys(patch).length) {
       const stamp = isReading ? readingTime(data) : null
@@ -208,6 +219,7 @@ export function LiveProvider({ children }) {
       summary,
       location,
       outdoorCurrent,
+      forecast,
       outdoorPulse,
       connection,
       lastUpdated,
@@ -220,6 +232,7 @@ export function LiveProvider({ children }) {
       summary,
       location,
       outdoorCurrent,
+      forecast,
       outdoorPulse,
       connection,
       lastUpdated,

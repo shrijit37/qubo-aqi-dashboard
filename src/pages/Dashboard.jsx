@@ -7,6 +7,7 @@ import { useNow } from '../hooks/useNow'
 import LineChart from '../components/LineChart'
 import StatBento from '../components/StatBento'
 import AqiCrystalBall from '../components/AqiCrystalBall'
+import ForecastCard from '../components/ForecastCard'
 import { Link } from 'react-router-dom'
 
 const HOURS = [1, 6, 24]
@@ -249,6 +250,8 @@ export default function Dashboard() {
           </div>
         </div>
       </section>
+
+      <ForecastCard />
 
       <StatBento stats={stats} columns={4} rowHeight={104} glowColor={cat.color} />
 

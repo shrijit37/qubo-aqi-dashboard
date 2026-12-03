@@ -81,11 +81,50 @@ indoor-vs-outdoor insights.
   **iOS Safari deliberately ignores `user-scalable=no`** for accessibility, so
   pinch-zoom still works there. That is an accepted trade-off — the hardening
   is for accidental app-like taps, not for blocking assistive technology.
+- **Night Air Lab** (Insights): tests the post-sunset infiltration theory visually. It plots indoor/outdoor PM2.5 with outside temperature and sunset markers, then scores five timing checks: lagged indoor/outdoor correlation, the indoor/outdoor ratio jump after sunset, how many hours after sunset the rise starts, day-vs-night particle decay half-life, and outdoor cooling. Hourly outside temperature/humidity/pressure/wind come from Open-Meteo and are stored in the `weather` table. With no indoor temperature/RH/CO₂ sensor connected, the result is explicitly labelled timing evidence, not proof of a stack draught.
 - **Offline freshness**: cached readings stay available, but the offline banner,
   hero badge and Insights header say `Cached · not live` with the age of the
   last real reading. Ages keep ticking without a network call. A successful
   reconnect re-fetches `/api/latest`, reopens the SSE stream and clears the
   stale markers automatically; a network failure never signs the user out.
+- **Shadow forecast** (Dashboard): a damped 30-minute robust trend predicts
+  PM2.5 for the next 60 minutes and converts it with the same EPA table as the
+  live badge. The card hedges on purpose: "Trending down — could reach AQI 100
+  or better in ~12 min" only when an AQI threshold is actually crossed, with
+  "Drifting down", "Rising — air quality may worsen", "Already in the best
+  band", or "Holding around …" otherwise. Predictions
+  go to `forecast_log` once per minute and are scored against the later
+  per-minute averages at every 5 minutes from 5 to 60 min; `/api/forecast`
+  exposes the errors (including a distinct 15-minute count) and the
+  improvement hit rate. It never controls the purifier.
+
+## Shadow forecast
+
+This is instrumentation for the learning plan, not a trained controller.
+`forecast.py` is pure standard library: a Theil–Sen slope over the newest
+contiguous 30-minute window, clamped and damped so a sensor spike or a single
+breakpoint edge cannot create a dramatic forecast. A gap over two minutes ends
+the window and the forecast falls back to "collecting data" until enough fresh
+minutes accumulate. Each minute's forecast is stored with its AQI band target;
+`forecast_store.py` later compares those points with the minute averages that
+really arrived and reports MAE per horizon plus whether a predicted band
+improvement happened around the forecast minute from an above-target starting
+band (two consecutive minutes required, with gaps preserved).
+
+Two limits are deliberate and documented: the model has seen only one fan speed
+(`manual`, speed 3), so it cannot attribute changes to the purifier, and the
+current history covers only two calendar days. On that first 26-hour sample the
+15-minute MAE was ~15 µg/m³ — no better than simple persistence — and only
+about half of predicted band improvements actually occurred near the predicted
+minute, so the card
+shows the error alongside the headline instead of hiding it. Use the logged
+errors, not the headline, as the signal for whether learning is viable. See
+`plan.md`, Part 2.
+
+Run the model tests with `python3 -m unittest discover -s tests -p 'test_forecast*.py'`.
+Re-score past data (dry run by default) with
+`python3 scripts/backfill_forecast.py --db test.sqlite3 --hours 48`; add
+`--write` to persist the historical predictions in `forecast_log`.
 
 ## Staging deployment
 
@@ -100,8 +139,11 @@ newer commit arrives. Keep production on its own application/database and
 staging on its own `/data` volume and credentials so staging experiments never
 write into production readings.
 
-The staging footer identifies the build automatically from the tracked branch
-(`Staging build · <commit>`). In Coolify enable **Advanced → Build → Source
+The staging footer identifies the build from `APP_ENV`
+(`Staging build · <commit>`). **Set the build arg `APP_ENV=staging` on the
+staging application**: build-time branch auto-detection only recognizes
+`pwa-hardening`, so builds from other non-`master` branches would otherwise
+render as `Production build`. In Coolify enable **Advanced → Build → Source
 commit availability** so `SOURCE_COMMIT` reaches the build; otherwise pass
 `APP_COMMIT` as a build arg. Production builds say `Production build`.
 
@@ -112,8 +154,9 @@ Configure the workflow with two repository secrets:
 | `COOLIFY_TOKEN` | Coolify API token with deploy access |
 | `COOLIFY_APP_UUID` | UUID of the staging application in Coolify |
 
-The workflow can also be run manually from the Actions tab. Staging uses its own
-`/data` volume and database, so it never writes into the production readings.
+The workflow can also be run manually from the Actions tab with an explicit
+branch (`master` is refused). Staging uses its own `/data` volume and database,
+so it never writes into the production readings.
 
 ## Manual verification checklist
 
@@ -175,7 +218,7 @@ image, so production needs only one container.
 | `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For`/`X-Forwarded-Proto` may be trusted. List **every** proxy hop in front of the app (e.g. `172.18.0.0/16,10.0.0.0/8` when an internal proxy sits behind the edge); a hop that is not listed becomes the rate-limit key for all clients behind it. Private peers are **not** trusted implicitly; set this when behind a reverse proxy, especially when it terminates TLS |
 | `AQI_ALLOWED_ORIGINS` | — | Comma-separated canonical `scheme://host[:port]` origins accepted for cookie-authenticated writes when the public hostname differs from the internal `Host` header |
 | `AQI_COOKIE_INSECURE_LOCAL` | — | Set to `1` for plain-HTTP local development so the session cookie omits the `Secure` flag |
-| `APP_ENV` (build arg) | auto | `staging` when built from the `pwa-hardening` branch (`COOLIFY_BRANCH`/`GITHUB_REF_NAME`) or when explicitly set; otherwise `production`, so production never claims to be staging |
+| `APP_ENV` (build arg) | auto | Set to `staging` in the staging app's build configuration. Auto-detection only covers the `pwa-hardening` branch (`COOLIFY_BRANCH`/`GITHUB_REF_NAME`); every other branch defaults to `production` unless this is set explicitly |
 | `APP_COMMIT` (build arg) | — | Git SHA shown in the footer. In Coolify, enable **Advanced → Build → Source commit availability** so `SOURCE_COMMIT` is present during the build; Vite also accepts `GITHUB_SHA`/`APP_COMMIT` or local git metadata |
 | `LOG_LEVEL` | `INFO` | Logging level |
 

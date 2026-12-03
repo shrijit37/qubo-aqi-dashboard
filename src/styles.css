@@ -284,8 +284,8 @@ footer, .site-footer, .dashboard-footer, .page-footer { text-align: center; colo
   from { opacity: .2; transform: translate(-50%, -50%) scale(.94); }
   to { opacity: .38; transform: translate(-50%, -50%) scale(1.05); }
 }
-/* The halo is decorative and must stay out of layout; without this exclusion
-   it inherits position:relative and adds a full-viewport-sized gap above the orb. */
+/* The decorative halo must not become a positioned child: that would add a
+   full-viewport gap above the orb. */
 .hero-stage > *:not(.hero-stage__halo) { position: relative; z-index: 1; }
 .hero-stage__head { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; }
 .hero-stage .aqi-ball { width: min(420px, 84vw); height: min(420px, 84vw); margin-top: 6px; }
@@ -303,6 +303,17 @@ footer, .site-footer, .dashboard-footer, .page-footer { text-align: center; colo
 .scale-track { position: relative; height: 8px; border-radius: 99px; background: linear-gradient(90deg, #10b981, #f59e0b 33%, #f97316 50%, #ef4444 67%, #a855f7 85%, #b91c1c); }
 .marker { position: absolute; top: -4px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: #fff; border: 4px solid #0b1324; box-shadow: 0 2px 8px #0008; transition: left .6s cubic-bezier(.2,.8,.2,1); }
 .scale-labels { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--faint); margin-top: 6px; }
+
+/* Shadow forecast: a hedged trend read-out, never a control signal */
+.forecast-card { padding: 17px 22px 15px; margin-bottom: 16px; display: grid; gap: 6px; }
+.forecast-card__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.forecast-card__headline { margin: 0; font-size: 16px; font-weight: 680; letter-spacing: -.015em; color: var(--text); }
+.forecast-card__meta, .forecast-card__foot { margin: 0; font-size: 11.5px; color: var(--muted); }
+.forecast-card__foot { color: var(--faint); }
+.forecast-card[data-tone="improving"] .forecast-card__headline { color: #4ade80; }
+.forecast-card[data-tone="worsening"] .forecast-card__headline { color: #fbbf24; }
+.forecast-card[data-tone="waiting"] .forecast-card__headline { color: var(--muted); }
+
 /* Live AQI crystal ball (React Bits CrystalizedBall) */
 .aqi-ball {
   position: relative; width: 244px; height: 244px; flex: none; isolation: isolate;
@@ -461,6 +472,41 @@ td.num { font-variant-numeric: tabular-nums; font-weight: 650; color: #fff; }
 .result:hover { background: #1a2a4a; }
 .result small { color: var(--faint); }
 .hint { color: var(--faint); font-size: 11.5px; margin-top: 8px; }
+
+/* Night Air Lab */
+.lab-panel .plot { margin-top: 16px; }
+.lab-verdict {
+  display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px;
+  border-radius: 12px; font-size: 12.5px; line-height: 1.5; border: 1px solid var(--line);
+  background: var(--card-inset); color: #c7d4ef;
+}
+.lab-verdict.strong { border-color: #34d39966; background: #0c2a24; color: #bbf7d0; }
+.lab-verdict.mixed { border-color: #fbbf2466; background: #2a2210; color: #fde68a; }
+.lab-verdict.weak { border-color: #f8717166; background: #2c171d; color: #fecaca; }
+.lab-score { flex: none; font-size: 19px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.03em; }
+.lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 9px; margin-top: 16px; }
+.lab-metric {
+  background: var(--card-inset); border: 1px solid var(--line-soft); border-radius: 12px;
+  padding: 11px 13px; display: flex; flex-direction: column; gap: 3px; min-width: 0;
+}
+.lab-metric span { color: var(--muted); font-size: 10.5px; font-weight: 620; }
+.lab-metric b { font-size: 20px; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: -.02em; color: var(--text); }
+.lab-metric small { color: var(--faint); font-size: 10px; line-height: 1.35; }
+.lab-section-title { margin: 20px 0 8px; font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; }
+.lab-checks { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px; }
+.lab-checks li {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+  border: 1px solid var(--line-soft); border-radius: 11px; background: var(--card-inset);
+}
+.lab-tick { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 800; }
+.lab-checks .pass .lab-tick { background: #10b98122; color: #34d399; border: 1px solid #34d39966; }
+.lab-checks .fail .lab-tick { background: #ef444422; color: #f87171; border: 1px solid #f8717166; }
+.lab-checks b { display: block; font-size: 11.5px; font-weight: 650; color: #dbe6ff; }
+.lab-checks small { display: block; color: var(--faint); font-size: 10.5px; margin-top: 2px; }
+.lab-note { margin-top: 16px; border-top: 1px solid var(--line-soft); padding-top: 12px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.lab-note p { margin: 0 0 6px; }
+.lab-note b { color: #c7d4ef; }
+.axis.marker-label { font-size: 9px; font-weight: 700; letter-spacing: .06em; }
 
 @media (min-width: 761px) {
   .update-toast { bottom: 24px; }

@@ -153,8 +153,11 @@ Keep production on its own application/database and staging on its own `/data`
 volume and credentials so staging experiments never write into production
 readings.
 
-The staging footer identifies the build automatically from the tracked branch
-(`Staging build · <commit>`). In Coolify enable **Advanced → Build → Source
+The staging footer identifies the build from `APP_ENV`
+(`Staging build · <commit>`). **Set the build arg `APP_ENV=staging` on the
+staging application**: build-time branch auto-detection only recognizes
+`pwa-hardening`, so builds from other non-`master` branches would otherwise
+render as `Production build`. In Coolify enable **Advanced → Build → Source
 commit availability** so `SOURCE_COMMIT` reaches the build; otherwise pass
 `APP_COMMIT` as a build arg. Production builds say `Production build`.
 

@@ -65,10 +65,16 @@ class DeployWorkflowTests(unittest.TestCase):
             "COOLIFY_TOKEN",
             "COOLIFY_APP_UUID",
             "COOLIFY_PROD_APP_UUID",
+            "APP_ENV=staging",
             "merged pull requests",
             "Debugging a failed deployment",
         ):
             self.assertIn(expected, guide)
+
+    def test_staging_build_env_is_documented(self):
+        readme = (ROOT / "README.md").read_text()
+        self.assertIn("APP_ENV=staging", readme)
+        self.assertIn("pwa-hardening", readme)
 
 
 if __name__ == "__main__":

@@ -63,6 +63,12 @@ Optional repository variable:
 
 - `COOLIFY_BASE_URL` — overrides the deployment API base URL.
 
+The staging application must also set the **build arg** `APP_ENV=staging`. The
+frontend's build-time branch auto-detection only recognizes `pwa-hardening`, so
+staging builds driven from any other non-`master` branch would otherwise be
+labeled `Production build` in the footer. The production application should
+not set this arg.
+
 Keep production and staging on distinct applications, databases, and storage
 volumes so staging experiments cannot write into production readings.
 

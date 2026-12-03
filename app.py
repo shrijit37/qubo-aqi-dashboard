@@ -814,6 +814,9 @@ def address_failure_key(address: str) -> str:
     return f"addr|{address}"
 
 
+OVERFLOW_FAILURE_KEY = "addr|__overflow__"
+
+
 def _throttle_keys(key: str, address: str | None) -> tuple[str, ...]:
     return (key,) if address is None else (key, address_failure_key(address))
 
@@ -821,7 +824,7 @@ def _throttle_keys(key: str, address: str | None) -> tuple[str, ...]:
 def login_rate_limited(key: str, address: str | None = None) -> bool:
     now = time.time()
     _prune_login_failures(now)
-    for bucket in _throttle_keys(key, address):
+    for bucket in (*_throttle_keys(key, address), OVERFLOW_FAILURE_KEY):
         # A slightly higher address limit avoids locking a second legitimate
         # account on the same connection while still bounding spraying.
         limit = LOGIN_MAX_FAILURES * 3 if bucket.startswith("addr|") else LOGIN_MAX_FAILURES
@@ -842,7 +845,11 @@ def note_login_failure(key: str, address: str | None = None) -> None:
                 if not attempts or now - max(attempts) >= LOGIN_WINDOW_SECONDS
             ]
             if not expired:
-                LOG.warning("Login failure map is full; refusing to evict an active lockout")
+                # Fail closed: do not evict an active lockout, but still record
+                # the attempt in a shared overflow bucket so a saturated map
+                # cannot turn the limiter off for new keys.
+                LOG.warning("Login failure map is full; recording failure in overflow bucket")
+                _LOGIN_FAILURES.setdefault(OVERFLOW_FAILURE_KEY, []).append(now)
                 return
             _LOGIN_FAILURES.pop(min(expired, key=lambda k: max(_LOGIN_FAILURES[k])), None)
         _LOGIN_FAILURES.setdefault(bucket, []).append(now)

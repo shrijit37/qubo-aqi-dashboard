@@ -543,6 +543,8 @@ class LoginFailureMapTests(unittest.TestCase):
                 self.assertIn("a", dashboard._LOGIN_FAILURES)
                 self.assertIn("b", dashboard._LOGIN_FAILURES)
                 self.assertNotIn("c", dashboard._LOGIN_FAILURES)
+                # The overflow bucket keeps the limiter enabled when full.
+                self.assertIn(dashboard.OVERFLOW_FAILURE_KEY, dashboard._LOGIN_FAILURES)
             finally:
                 dashboard._LOGIN_FAILURES.clear()
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getHypothesis } from '../lib/api'
 import { dateTimeLabel, fmtNum } from '../lib/format'
 import LineChart from './LineChart'
@@ -12,25 +12,34 @@ export default function NightAirLab({ outdoorPulse = 0 }) {
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
 
+  // Ignore responses from a request that has since been superseded.
+  const requestId = useRef(0)
   const load = useCallback(async () => {
+    const id = ++requestId.current
     setLoading(true)
     try {
       const result = await getHypothesis(hours)
+      if (id !== requestId.current) return
       setData(result)
       setError(null)
     } catch (err) {
-      setError(err.message || 'Could not load the analysis')
+      if (id === requestId.current) setError(err.message || 'Could not load the analysis')
     } finally {
-      setLoading(false)
+      if (id === requestId.current) setLoading(false)
     }
   }, [hours])
 
+  // Keep the pulse/interval effects independent of `hours` so switching
+  // windows does not issue the same request twice.
+  const loadRef = useRef(load)
+  loadRef.current = load
+
   useEffect(() => { load() }, [load])
   useEffect(() => {
-    const timer = setInterval(load, 120_000)
+    const timer = setInterval(() => loadRef.current(), 120_000)
     return () => clearInterval(timer)
-  }, [load])
-  useEffect(() => { if (outdoorPulse > 0) load() }, [outdoorPulse, load])
+  }, [])
+  useEffect(() => { if (outdoorPulse > 0) loadRef.current() }, [outdoorPulse])
 
   const chart = useMemo(() => {
     const rows = (data?.series || []).filter((r) => r.indoor_pm25 != null || r.outdoor_pm25 != null)

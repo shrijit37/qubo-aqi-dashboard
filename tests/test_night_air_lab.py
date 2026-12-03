@@ -95,6 +95,21 @@ class AnalyzeTests(unittest.TestCase):
         # daylight in Sydney (11:00 AEDT) and must not be called night.
         self.assertEqual(by_hour.get((DAY - 2) * 86400), "day")
 
+    def test_zero_ratio_cannot_pass(self):
+        """A clean room with 0 indoor PM2.5 must not score a ratio jump."""
+        readings, outdoor = [], []
+        for day in (DAY - 1, DAY):
+            for i in range(24):
+                h = day * 86400 + i * 3600
+                readings.append({"minute": h, "pm25": 0.0})
+                outdoor.append({"hour": h, "pm25": 100.0})
+        result = night_air.analyze(readings, outdoor, [], LOC, 48)
+        self.assertTrue(result["available"])
+        self.assertEqual(result["metrics"]["ratio_early"], 0.0)
+        self.assertEqual(result["metrics"]["ratio_late"], 0.0)
+        ratio = next(c for c in result["checks"] if c["id"] == "ratio")
+        self.assertFalse(ratio["pass"])
+
     def test_weather_hours_extend_event_range(self):
         """A sunset present only in weather data still drives the cooling check."""
         readings, outdoor, weather = [], [], []

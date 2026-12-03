@@ -303,7 +303,8 @@ def analyze(
         {
             "id": "ratio",
             "label": "Indoor/outdoor ratio jumps after sunset",
-            "pass": ratio_early is not None and ratio_late is not None and ratio_late >= ratio_early * 1.5,
+            "pass": (ratio_early is not None and ratio_late is not None
+                     and ratio_early > 0 and ratio_late > ratio_early * 1.5),
             "detail": (f"{ratio_early} before → {ratio_late} late night" if ratio_early is not None and ratio_late is not None else "not enough data"),
         },
         {

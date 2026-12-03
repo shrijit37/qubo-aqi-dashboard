@@ -676,6 +676,12 @@ def same_origin_request(request: web.Request) -> bool:
     fetch_site = request.headers.get("Sec-Fetch-Site")
     if fetch_site is not None and fetch_site != "same-origin":
         return False
+    # urllib validates ports lazily: reading .port on "http://host:99999"
+    # raises ValueError. Treat any malformed Origin as a clean 403.
+    try:
+        origin_port = str(parsed.port) if parsed.port is not None else None
+    except ValueError:
+        return False
     # An explicit canonical origin list wins when configured (TLS proxy,
     # custom public hostname); otherwise compare against the normalized Host.
     allowed = ALLOWED_ORIGINS
@@ -691,7 +697,7 @@ def same_origin_request(request: web.Request) -> bool:
             urlsplit(value).scheme == parsed.scheme
             and (urlsplit(value).hostname or "").lower() == parsed.hostname.lower()
             and effective_port(value, parsed.scheme)
-            == (str(parsed.port) if parsed.port is not None else effective_port(origin, parsed.scheme))
+            == (origin_port if origin_port is not None else effective_port(origin, parsed.scheme))
             for value in allowed
         )
     internal_scheme = "https" if request_is_https(request) else "http"
@@ -703,8 +709,10 @@ def same_origin_request(request: web.Request) -> bool:
         return False
     expected_port = "443" if public_scheme == "https" else "80"
     host_name, host_port = _split_host_port(request.host)
-    origin_port = str(parsed.port) if parsed.port is not None else expected_port
-    return parsed.hostname.lower() == host_name and origin_port == (host_port or expected_port)
+    return (
+        parsed.hostname.lower() == host_name
+        and (origin_port or expected_port) == (host_port or expected_port)
+    )
 
 
 def trusted_tls_proxy(request: web.Request) -> bool:
@@ -767,6 +775,23 @@ def session_version(request: web.Request) -> int:
         return int(request.app.get("session_version", 0))
     except (TypeError, ValueError):
         return 0
+
+
+def session_active(request: web.Request) -> bool:
+    """Side-effect-free session check for long-lived stream revalidation.
+
+    ``current_session`` throttles and clears failure buckets for Basic clients.
+    Revalidating an open stream must not mutate that state, or the stream would
+    keep cancelling its own lockout.
+    """
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Basic "):
+        return basic_token_matches(authorization)
+    payload = verify_session_token(
+        request.cookies.get(SESSION_COOKIE),
+        min_version=session_version(request),
+    )
+    return bool(payload and payload.get("sub") == os.getenv("AQI_USERNAME"))
 
 
 def current_session(request: web.Request) -> dict[str, Any] | None:
@@ -1221,7 +1246,7 @@ async def handle_export(request: web.Request) -> web.Response:
 
 def stream_session_active(request: web.Request) -> bool:
     """Long-lived streams must not outlive their session or its revocation."""
-    return not auth_enabled() or bool(current_session(request))
+    return not auth_enabled() or session_active(request)
 
 
 async def handle_stream(request: web.Request) -> web.StreamResponse:

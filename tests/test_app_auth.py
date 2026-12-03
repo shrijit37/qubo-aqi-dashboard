@@ -443,6 +443,11 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
             headers={"Origin": self.origin, "Sec-Fetch-Site": "cross-site"},
         )
         self.assertEqual(cross_site.status, 403)
+        bad_port = await self.client.post(
+            "/api/location", json={"name": "elsewhere"},
+            headers={"Origin": f"{parsed.scheme}://{parsed.hostname}:99999"},
+        )
+        self.assertEqual(bad_port.status, 403)
 
     async def test_hashed_assets_are_immutable(self):
         response = await self.client.get("/assets/app.js")
@@ -584,6 +589,23 @@ class ForwardedProtoTests(unittest.TestCase):
         self.assertTrue(dashboard.request_is_https(
             self.Request("8.8.8.8", "http", secure=True)
         ))
+
+
+class SessionActiveTests(unittest.TestCase):
+    def test_stream_check_does_not_clear_basic_failure_bucket(self):
+        with patch.dict(os.environ, CREDENTIALS, clear=True):
+            auth = encode_basic_auth("alice", "correct horse")
+            request = SimpleNamespace(
+                headers={"Authorization": auth}, cookies={}, app={}, secure=True,
+            )
+            request.app["hub"] = SimpleNamespace(store=MemoryStore())
+            dashboard._LOGIN_FAILURES.clear()
+            dashboard._LOGIN_FAILURES[f"1.2.3.4|alice"] = [__import__("time").time()]
+            try:
+                self.assertTrue(dashboard.session_active(request))
+                self.assertIn("1.2.3.4|alice", dashboard._LOGIN_FAILURES)
+            finally:
+                dashboard._LOGIN_FAILURES.clear()
 
 
 class StreamRevocationTests(unittest.IsolatedAsyncioTestCase):

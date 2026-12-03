@@ -49,6 +49,12 @@ class DeployWorkflowTests(unittest.TestCase):
         self.assertLess(script.index("Invalid branch name"), script.index("api.github.com"))
         self.assertIn("Could not resolve the HEAD of branch", script)
 
+    def test_deletion_runs_cannot_cancel_real_staging_deploys(self):
+        group = self.staging["concurrency"]["group"]
+        self.assertIn("github.event.deleted", group)
+        self.assertIn("aqi-staging-noop", group)
+        self.assertIn("aqi-staging", group)
+
     def test_deleted_branch_skips_deploy_steps(self):
         script = self.step(self.staging, "Resolve target branch and commit")["run"]
         with tempfile.NamedTemporaryFile(mode="w+", delete=False) as out:

@@ -16,7 +16,8 @@ on:
         type: string
 
 concurrency:
-  group: aqi-staging
+  # A branch deletion must not cancel an in-progress deploy from a real push.
+  group: ${{ github.event.deleted && format('aqi-staging-noop-{0}', github.run_id) || 'aqi-staging' }}
   cancel-in-progress: true
 
 permissions:

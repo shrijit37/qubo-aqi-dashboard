@@ -62,10 +62,10 @@ deployment branch policy limited to `master`, so editing a branch's workflow
 copy cannot reach production. Reviewers may be added for a manual approval
 gate, but that means each `master` push waits for approval instead of deploying
 automatically. The event split alone is not a privilege boundary — the
-environment configuration is. Note that a manual
-dispatch from a non-master ref reaches environment approval before the
-`Refuse non-master refs` step fails; this is noisy but cannot deploy because
-the branch policy rejects the ref.
+environment configuration is. With a `master`-only deployment branch policy,
+a manual dispatch from a non-master ref is rejected by the environment before
+the job starts; the `Refuse non-master refs` step is a second guard for setups
+without that policy.
 
 **Important:** for push events GitHub reads the workflow definition from the
 pushed branch itself. Every branch that should drive staging must therefore

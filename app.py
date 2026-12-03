@@ -365,20 +365,29 @@ class Store:
         self, hour: int, temp: float | None, rh: float | None,
         pressure: float | None, wind_speed: float | None, wind_dir: float | None,
     ) -> None:
-        self.conn.execute(
+        self.upsert_weather_batch([(hour, temp, rh, pressure, wind_speed, wind_dir)])
+
+    def upsert_weather_batch(self, rows: list[tuple]) -> None:
+        """Write a whole refresh in one transaction instead of one fsync per hour."""
+        if not rows:
+            return
+        fetched_at = utc_iso()
+        self.conn.executemany(
             "INSERT INTO weather(hour, temp, rh, pressure, wind_speed, wind_dir, fetched_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(hour) DO UPDATE SET temp = excluded.temp, rh = excluded.rh, "
             "pressure = excluded.pressure, wind_speed = excluded.wind_speed, "
             "wind_dir = excluded.wind_dir, fetched_at = excluded.fetched_at",
-            (hour, temp, rh, pressure, wind_speed, wind_dir, utc_iso()),
+            [(*row, fetched_at) for row in rows],
         )
         self.conn.commit()
 
     def weather_history(self, hours: float) -> list[dict[str, Any]]:
+        now = int(time.time())
         rows = self.conn.execute(
-            "SELECT * FROM weather WHERE hour >= ? ORDER BY hour ASC",
-            (int(time.time() - hours * 3600),),
+            # Exclude future forecast hours: only elapsed sunsets may be scored.
+            "SELECT * FROM weather WHERE hour >= ? AND hour <= ? ORDER BY hour ASC",
+            (int(now - hours * 3600), now),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -624,6 +633,7 @@ async def fetch_weather(hub: Hub, session: web.ClientSession, loc: dict[str, Any
             data = await resp.json()
         hourly = data.get("hourly") or {}
         times = hourly.get("time") or []
+        rows = []
         for i, ts in enumerate(times):
             hour = int(ts) // 3600 * 3600
             if hour < time.time() - 169 * 3600:
@@ -632,10 +642,11 @@ async def fetch_weather(hub: Hub, session: web.ClientSession, loc: dict[str, Any
                 values = hourly.get(key) or [None] * len(times)
                 v = values[i] if i < len(values) else None
                 return float(v) if v is not None else None
-            hub.store.upsert_weather(
+            rows.append((
                 hour, value("temperature_2m"), value("relative_humidity_2m"),
                 value("pressure_msl"), value("wind_speed_10m"), value("wind_direction_10m"),
-            )
+            ))
+        hub.store.upsert_weather_batch(rows)
         hub.status["weather_last_fetch"] = utc_iso()
         hub.status.pop("weather_error", None)
         return True

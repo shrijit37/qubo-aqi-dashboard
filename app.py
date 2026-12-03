@@ -91,20 +91,6 @@ def _trusted_proxy_networks() -> tuple[ipaddress._BaseNetwork, ...]:
     return tuple(networks)
 
 
-# Addresses that identify infrastructure, never a browser. Skipping these on
-# the right of X-Forwarded-For keeps one shared proxy from collapsing every
-# real client into a single rate-limit bucket.
-_INFRA_NETWORKS = (
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("169.254.0.0/16"),
-    ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("fc00::/7"),
-    ipaddress.ip_network("fe80::/10"),
-)
-
 TRUSTED_PROXIES = _trusted_proxy_networks()
 if not TRUSTED_PROXIES:
     LOG.warning(
@@ -672,21 +658,37 @@ def same_origin_request(request: web.Request) -> bool:
         for value in os.getenv("AQI_ALLOWED_ORIGINS", "").split(",")
         if value.strip()
     ]
+    def effective_port(value: str, scheme: str) -> str:
+        try:
+            port = urlsplit(value).port
+        except ValueError:
+            return ""
+        return str(port) if port is not None else ("443" if scheme == "https" else "80")
+
     if allowed:
         return any(
             urlsplit(value).scheme == parsed.scheme
             and (urlsplit(value).hostname or "").lower() == parsed.hostname.lower()
+            and effective_port(value, parsed.scheme)
+            == (str(parsed.port) if parsed.port is not None else effective_port(origin, parsed.scheme))
             for value in allowed
         )
     internal_scheme = "https" if request_is_https(request) else "http"
-    # Behind a TLS-terminating proxy the internal scheme is http while the
-    # browser legitimately sends https://. The Origin's own scheme is the
-    # public one, so normalize ports against it and accept either scheme when
-    # the peer is a configured proxy that told us the original was https.
-    expected_port = "443" if parsed.scheme == "https" else "80"
+    # A TLS-terminating proxy is the only case where the internal request is
+    # plain HTTP while the browser legitimately sends https://. Otherwise the
+    # Origin's scheme must match the request's own effective scheme.
+    public_scheme = "https" if trusted_tls_proxy(request) else internal_scheme
+    if parsed.scheme != public_scheme:
+        return False
+    expected_port = "443" if public_scheme == "https" else "80"
     host_name, host_port = _split_host_port(request.host)
     origin_port = str(parsed.port) if parsed.port is not None else expected_port
     return parsed.hostname.lower() == host_name and origin_port == (host_port or expected_port)
+
+
+def trusted_tls_proxy(request: web.Request) -> bool:
+    """True when a configured proxy terminated TLS for a plain-HTTP request."""
+    return not request.secure and request_is_https(request) and trusted_peer(request)
 
 
 def client_address(request: web.Request) -> str:
@@ -714,15 +716,17 @@ def client_address(request: web.Request) -> str:
 
 
 def is_infrastructure_address(value: str) -> bool:
-    """True when an XFF entry cannot identify a browser client."""
+    """True only when an XFF entry is an explicitly configured proxy hop.
+
+    Private ranges are *not* skipped. A real client can itself be on a private
+    network; treating all RFC1918 addresses as infrastructure would discard the
+    client the trusted edge appended and fall back to a spoofable prefix.
+    """
     try:
         ip = ipaddress.ip_address(value)
     except ValueError:
         return True
-    return (
-        any(ip in network for network in _INFRA_NETWORKS)
-        or any(ip in network for network in TRUSTED_PROXIES)
-    )
+    return any(ip in network for network in TRUSTED_PROXIES)
 
 
 def session_version(request: web.Request) -> int:
@@ -823,7 +827,9 @@ def set_session_cookie(response: web.Response, request: web.Request, token: str)
         max_age=session_days() * 86_400,
         httponly=True,
         samesite="Lax",
-        secure=request_is_https(request),
+        # Secure by default: the public site is HTTPS even behind a proxy that
+        # forwards plain HTTP. Local HTTP development can opt out explicitly.
+        secure=os.getenv("AQI_COOKIE_INSECURE_LOCAL") != "1",
         path="/",
     )
 
@@ -987,10 +993,11 @@ async def add_security_headers(request: web.Request, response: web.StreamRespons
     headers.setdefault(
         "Permissions-Policy", "geolocation=(self), camera=(), microphone=()"
     )
-    if request_is_https(request):
-        headers.setdefault(
-            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
-        )
+    # The public site is HTTPS even when a TLS-terminating proxy forwards plain
+    # HTTP internally, so advertise HSTS on every response, not just direct TLS.
+    headers.setdefault(
+        "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+    )
 
     path = request.path
     if path.startswith("/api/") and path != "/api/stream":

@@ -15,7 +15,12 @@ from aiohttp.test_utils import TestClient, TestServer
 import app as dashboard
 from aqi_auth import SESSION_COOKIE, create_session_token
 
-CREDENTIALS = {"AQI_USERNAME": "alice", "AQI_PASSWORD": "correct horse"}
+# Tests use plain HTTP, so opt out of the Secure cookie default.
+CREDENTIALS = {
+    "AQI_USERNAME": "alice",
+    "AQI_PASSWORD": "correct horse",
+    "AQI_COOKIE_INSECURE_LOCAL": "1",
+}
 
 
 async def shell(request):
@@ -320,13 +325,22 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
             headers={"Origin": self.origin},
         )
         # Traefik terminates TLS, so aiohttp sees an http request while the
-        # browser sends https:// for the same host. This must not be a 403.
+        # browser sends https:// for the same host. The peer must be a
+        # configured proxy reporting X-Forwarded-Proto: https for that to be
+        # accepted; otherwise a plain-HTTP origin cannot claim https.
         host = urlsplit(self.origin).netloc
-        proxied = await self.client.post(
+        proxy = (ipaddress.ip_network("127.0.0.0/8"),)
+        with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
+            proxied = await self.client.post(
+                "/api/location", json={"name": "home"},
+                headers={"Origin": f"https://{host}", "X-Forwarded-Proto": "https"},
+            )
+            self.assertEqual(proxied.status, 200)
+        untrusted = await self.client.post(
             "/api/location", json={"name": "home"},
             headers={"Origin": f"https://{host}"},
         )
-        self.assertEqual(proxied.status, 200)
+        self.assertEqual(untrusted.status, 403)
 
     async def test_origin_host_case_is_ignored(self):
         await self.client.post(
@@ -439,20 +453,32 @@ class ClientAddressTests(unittest.TestCase):
         self.assertEqual(dashboard.client_address(request), "8.8.8.8")
 
     def test_only_configured_proxy_may_set_client_address(self):
-        proxy = (ipaddress.ip_network("172.18.0.0/16"),)
+        proxy = (
+            ipaddress.ip_network("172.18.0.0/16"),
+            ipaddress.ip_network("10.0.0.0/8"),
+        )
         with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
-            # The rightmost hop is an infrastructure proxy and must be skipped:
+            # The rightmost hop is a configured proxy and must be skipped;
             # keying on it would lock out every real client behind that proxy.
             trusted = self.Request("172.18.0.1", "203.0.113.9, 10.0.0.1")
             self.assertEqual(dashboard.client_address(trusted), "203.0.113.9")
             other_container = self.Request("10.0.0.5", "198.51.100.7")
-            self.assertEqual(dashboard.client_address(other_container), "10.0.0.5")
+            # 10.0.0.5 is now a configured proxy, so its forwarded client wins.
+            self.assertEqual(dashboard.client_address(other_container), "198.51.100.7")
 
     def test_spoofed_xff_prefix_cannot_override_real_client(self):
         proxy = (ipaddress.ip_network("172.18.0.0/16"),)
         with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
             request = self.Request("172.18.0.1", "1.2.3.4, 203.0.113.9")
             self.assertEqual(dashboard.client_address(request), "203.0.113.9")
+
+    def test_private_client_address_is_not_discarded(self):
+        # A real client on a private range must remain the throttle key; only
+        # explicitly configured proxy hops are skipped.
+        proxy = (ipaddress.ip_network("172.18.0.0/16"),)
+        with patch.object(dashboard, "TRUSTED_PROXIES", proxy):
+            request = self.Request("172.18.0.1", "1.2.3.4, 10.42.0.7")
+            self.assertEqual(dashboard.client_address(request), "10.42.0.7")
 
     def test_malformed_forwarded_for_is_ignored(self):
         proxy = (ipaddress.ip_network("172.18.0.0/16"),)

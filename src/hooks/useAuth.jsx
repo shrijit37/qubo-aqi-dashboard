@@ -76,14 +76,10 @@ export function AuthProvider({ children }) {
     refresh()
     const unsubscribe = onUnauthorized(() => {
       clearAppCache()
-      setState({
-        loading: false,
-        authenticated: false,
-        authEnabled: true,
-        user: null,
-        expiresAt: null,
-        sessionDays: null,
-      })
+      // A 401/SSE expiry is not a fresh status payload. Defer to the same
+      // normalization refresh() uses so a bootstrap status result is not
+      // overwritten with blank user/session metadata.
+      refresh()
     })
     const revalidate = () => {
       if (navigator.onLine) refresh()

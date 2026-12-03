@@ -73,6 +73,19 @@ test('selectForecast always returns a value, never undefined', () => {
   assert.equal(selectForecast(undefined, null), null)
 })
 
+test('a worsening trend in the best band still warns about rising air', () => {
+  const message = forecastMessage({
+    ...base, direction: 'worsening', improvement_status: 'already_best', anchor_aqi: 42,
+  }, null)
+  assert.match(message.headline, /may worsen/)
+  assert.doesNotMatch(message.headline, /Already in the best band/)
+})
+
+test('an unavailable SSE cannot mask a usable REST forecast', () => {
+  const rest = { ...base, available: true, at_minute: 100 }
+  assert.equal(selectForecast({ ...base, available: false, at_minute: 200 }, rest), rest)
+})
+
 test('no crossing falls back to a non-committal headline', () => {
   const message = forecastMessage({ ...base, improvement_status: 'none', improvement_min: null }, null)
   assert.match(message.headline, /little change expected/)

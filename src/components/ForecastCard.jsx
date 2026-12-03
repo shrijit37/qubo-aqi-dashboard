@@ -53,8 +53,13 @@ export default function ForecastCard() {
     if (message?.type === 'forecast' && message.forecast === null) invalidate()
   }), [subscribe])
 
+  // Only a real non-null → null transition is an invalidation. On a fresh
+  // mount the live forecast is null by default, and invalidating then would
+  // discard the first successful /api/forecast response.
+  const previousForecast = useRef(forecast)
   useEffect(() => {
-    if (forecast === null) invalidate()
+    if (previousForecast.current !== null && forecast === null) invalidate()
+    previousForecast.current = forecast
   }, [forecast])
 
   // SSE normally supplies the newest forecast. REST is the fallback when the
@@ -76,7 +81,7 @@ export default function ForecastCard() {
       <p className="forecast-card__headline" aria-live="polite">{message.headline}</p>
       <p className="forecast-card__meta">
         {message.detail}
-        {connection === 'live' && shown?.available && forecast?.available ? '' : ' · cached'}
+        {connection === 'live' && shown === forecast ? '' : ' · cached'}
         {stale ? ` · last forecast ${ageLabel(forecastAt, now)}` : ''}
       </p>
       <p className="forecast-card__foot">Shadow only — never changes the fan.</p>

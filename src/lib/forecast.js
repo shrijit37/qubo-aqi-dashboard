@@ -52,17 +52,18 @@ export function forecastMessage(forecast, accuracy = null) {
     ? `AQI ${forecast.target_aqi} or better`
     : bandLabel(forecast.target_band)
   let headline
-  if (status === 'already_best') {
-    headline = 'Already in the best band — no improvement to forecast.'
-  } else if (status === 'expected' && minutes != null) {
+  if (status === 'expected' && minutes != null) {
     // The backend keys this off an actual AQI crossing, which can happen with
     // a small negative slope that is still classified as "steady".
     const trend = direction === 'improving' ? 'Trending down' : 'Drifting down'
     headline = `${trend} — could reach ${target} in ~${minutes} min.`
+  } else if (direction === 'worsening') {
+    // Check direction first: a rising trend in the good band is still rising.
+    headline = 'Rising — air quality may worsen in the next hour.'
+  } else if (status === 'already_best') {
+    headline = 'Already in the best band — no improvement to forecast.'
   } else if (direction === 'improving') {
     headline = 'Trending down — no band change expected in the next hour.'
-  } else if (direction === 'worsening') {
-    headline = 'Rising — air quality may worsen in the next hour.'
   } else {
     const current = categoryFromAqi(forecast.anchor_aqi).label.toLowerCase()
     headline = `Holding around ${current} — little change expected in the next hour.`

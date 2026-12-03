@@ -572,7 +572,7 @@ async def fetch_outdoor(hub: Hub, session: web.ClientSession, loc: dict[str, Any
     params = {
         "latitude": loc["latitude"], "longitude": loc["longitude"],
         "current": "pm2_5,us_aqi,pm10", "hourly": "pm2_5,us_aqi",
-        "past_hours": "48", "forecast_hours": "1", "timeformat": "unixtime", "timezone": "UTC",
+        "past_hours": "168", "forecast_hours": "1", "timeformat": "unixtime", "timezone": "UTC",
     }
     try:
         async with session.get(OPENMETEO_URL, params=params, timeout=ClientTimeout(total=25)) as resp:
@@ -582,7 +582,7 @@ async def fetch_outdoor(hub: Hub, session: web.ClientSession, loc: dict[str, Any
         times = hourly.get("time") or []
         for i, ts in enumerate(times):
             hour = int(ts) // 3600 * 3600
-            if hour < time.time() - 49 * 3600:
+            if hour < time.time() - 169 * 3600:
                 continue
             hub.store.upsert_outdoor(
                 hour,
@@ -612,7 +612,7 @@ async def fetch_weather(hub: Hub, session: web.ClientSession, loc: dict[str, Any
     params = {
         "latitude": loc["latitude"], "longitude": loc["longitude"],
         "hourly": "temperature_2m,relative_humidity_2m,pressure_msl,wind_speed_10m,wind_direction_10m",
-        "past_days": "2", "forecast_days": "1",
+        "past_days": "7", "forecast_days": "1",
         "timeformat": "unixtime", "timezone": "UTC",
     }
     try:
@@ -623,7 +623,7 @@ async def fetch_weather(hub: Hub, session: web.ClientSession, loc: dict[str, Any
         times = hourly.get("time") or []
         for i, ts in enumerate(times):
             hour = int(ts) // 3600 * 3600
-            if hour < time.time() - 49 * 3600:
+            if hour < time.time() - 169 * 3600:
                 continue
             def value(key: str) -> float | None:
                 values = hourly.get(key) or [None] * len(times)

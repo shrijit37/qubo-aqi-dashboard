@@ -133,6 +133,9 @@ def analyze(
             continue
         indoor_sums.setdefault(_hour(row["minute"]), []).append(float(pm))
     indoor = {h: st.mean(v) for h, v in indoor_sums.items() if v}
+    if not indoor:
+        result["reason"] = "No valid indoor readings yet"
+        return result
     out_pm = {_hour(r["hour"]): r.get("pm25") for r in outdoor if r.get("pm25") is not None}
     wx = {_hour(r["hour"]): r for r in weather}
 
@@ -141,20 +144,33 @@ def analyze(
     events = sun_events(lat, lon, first_hour, last_hour)
     events_by_day = {e["day"]: e for e in events}
 
+    def solar_event_for(h: int) -> dict[str, Any] | None:
+        """The solar day containing h: sunrise/sunset can fall in adjacent UTC days."""
+        day = int(h // 86400)
+        candidates = [events_by_day.get(d) for d in (day - 1, day, day + 1)]
+        available = [e for e in candidates if e]
+        if not available:
+            return None
+        return max(
+            (e for e in available if e["sunrise"] <= h),
+            key=lambda e: e["sunrise"],
+            default=min(available, key=lambda e: abs(e["sunrise"] - h)),
+        )
+
     def night_index(h: int) -> float | None:
-        ev = events_by_day.get(int(h // 86400))
+        """Hours from sunset: >=0 after sunset, negative before it, None without an event."""
+        ev = solar_event_for(h)
         if not ev:
             return None
-        sunset, sunrise = ev["sunset"], ev["sunrise"]
-        if h >= sunset:
-            return (h - sunset) / 3600
-        if h < sunrise:
-            return -(sunrise - h) / 3600
+        if h >= ev["sunset"]:
+            return (h - ev["sunset"]) / 3600
+        if h >= ev["sunrise"]:
+            return -(ev["sunset"] - h) / 3600
         return None
 
     def phase(h: int) -> str:
         idx = night_index(h)
-        return "night" if idx is not None else "day"
+        return "night" if idx is not None and idx >= 0 else "day"
 
     all_hours = sorted(set(indoor) | set(out_pm) | set(wx))
     series = []

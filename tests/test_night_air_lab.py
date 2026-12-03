@@ -7,6 +7,10 @@ LOC = {"name": "Reference", "latitude": 28.7017, "longitude": 77.417141}
 DAY = int(datetime(2026, 12, 3, tzinfo=timezone.utc).timestamp() // 86400)
 
 
+def _hour_ts(ts):
+    return int(ts // 3600) * 3600
+
+
 class SolarTests(unittest.TestCase):
     def test_delhi_december_sun_times(self):
         e = night_air.sun_event(LOC["latitude"], LOC["longitude"], DAY)
@@ -44,6 +48,47 @@ class AnalyzeTests(unittest.TestCase):
         result = night_air.analyze([], [], [], None, 48)
         self.assertFalse(result["available"])
         self.assertIn("reason", result)
+
+    def test_all_null_pm25(self):
+        result = night_air.analyze(
+            [{"minute": DAY * 86400, "pm25": None}], [], [], LOC, 48
+        )
+        self.assertFalse(result["available"])
+        self.assertEqual(result["reason"], "No valid indoor readings yet")
+
+    def test_ratio_window_excludes_dawn(self):
+        """Dawn and dusk have opposite ratios; only dusk may enter 'around sunset'."""
+        readings, outdoor = [], []
+        for day in (DAY - 1, DAY):
+            ev = night_air.sun_event(LOC["latitude"], LOC["longitude"], day)
+            for i in range(24):
+                h = day * 86400 + i * 3600
+                dusk = ev["sunset"] - 2 * 3600 <= h < ev["sunset"] + 2 * 3600
+                dawn = ev["sunrise"] - 2 * 3600 <= h < ev["sunrise"]
+                indoor = 10.0 if dusk else (100.0 if dawn else 10.0)
+                readings.append({"minute": h, "pm25": indoor})
+                outdoor.append({"hour": h, "pm25": 100.0})
+        result = night_air.analyze(readings, outdoor, [], LOC, 48)
+        self.assertTrue(result["available"])
+        self.assertIsNotNone(result["metrics"]["ratio_early"])
+        self.assertLess(abs(result["metrics"]["ratio_early"] - 0.1), 0.05)
+
+    def test_longitude_crossing_utc_midnight(self):
+        """Sunrise/sunset outside their UTC day must not be mislabelled."""
+        east = {"name": "East", "latitude": -33.9, "longitude": 151.2}
+        readings, outdoor = [], []
+        for day in (DAY - 1, DAY, DAY + 1):
+            for i in range(24):
+                h = day * 86400 + i * 3600
+                readings.append({"minute": h, "pm25": 20.0})
+                outdoor.append({"hour": h, "pm25": 100.0})
+        result = night_air.analyze(readings, outdoor, [], east, 48)
+        self.assertTrue(result["available"])
+        by_hour = {r["hour"]: r["phase"] for r in result["series"]}
+        e = night_air.sun_event(east["latitude"], east["longitude"], DAY)
+        self.assertEqual(by_hour.get(_hour_ts(e["sunset"] + 3600)), "night")
+        self.assertEqual(by_hour.get(_hour_ts((e["sunrise"] + e["sunset"]) // 2)), "day")
+        self.assertEqual(by_hour.get(_hour_ts(e["sunrise"] - 3600)), "night")
 
     def test_analysis_shape_and_lag(self):
         readings, outdoor, weather = self.build()

@@ -133,6 +133,11 @@ newer commit arrives. Keep production on its own application/database and
 staging on its own `/data` volume and credentials so staging experiments never
 write into production readings.
 
+The staging footer identifies the build automatically from the tracked branch
+(`Staging build · <commit>`). In Coolify enable **Advanced → Build → Source
+commit availability** so `SOURCE_COMMIT` reaches the build; otherwise pass
+`APP_COMMIT` as a build arg. Production builds say `Production build`.
+
 Configure the workflow with two repository secrets:
 
 | Secret | Value |
@@ -140,8 +145,9 @@ Configure the workflow with two repository secrets:
 | `COOLIFY_TOKEN` | Coolify API token with deploy access |
 | `COOLIFY_APP_UUID` | UUID of the staging application in Coolify |
 
-The workflow can also be run manually from the Actions tab. Staging uses its own
-`/data` volume and database, so it never writes into the production readings.
+The workflow can also be run manually from the Actions tab with an explicit
+branch (`master` is refused). Staging uses its own `/data` volume and database,
+so it never writes into the production readings.
 
 ## Manual verification checklist
 

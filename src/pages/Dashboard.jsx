@@ -63,6 +63,11 @@ export default function Dashboard() {
         if (cached.summary) setLocalSummary(cached.summary)
         if (Array.isArray(cached.readings)) setHistory(cached.readings)
         setLoadedKey(cacheKey)
+      } else {
+        // No rows for the selected window: never show the previous window's
+        // data under a new tab, and never persist it under the new key.
+        setHistory([])
+        setLoadedKey(null)
       }
     }
   }, [windowHours, cacheKey])

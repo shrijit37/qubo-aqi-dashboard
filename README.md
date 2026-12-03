@@ -89,9 +89,10 @@ indoor-vs-outdoor insights.
   stale markers automatically; a network failure never signs the user out.
 - **Shadow forecast** (Dashboard): a damped 30-minute robust trend predicts
   PM2.5 for the next 60 minutes and converts it with the same EPA table as the
-  live badge. The card hedges on purpose: "Trending down — could reach
-  moderate in ~12 min" only when a lower AQI band is actually crossed, with
-  "no band change expected", "may worsen", or "holding" otherwise. Predictions
+  live badge. The card hedges on purpose: "Trending down — could reach AQI 100
+  or better in ~12 min" only when an AQI threshold is actually crossed, with
+  "Drifting down", "Rising — air quality may worsen", "Already in the best
+  band", or "Holding around …" otherwise. Predictions
   go to `forecast_log` once per minute and are scored against the later
   per-minute averages at every 5 minutes from 5 to 60 min; `/api/forecast`
   exposes the errors (including a distinct 15-minute count) and the

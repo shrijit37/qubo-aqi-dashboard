@@ -69,6 +69,11 @@ test('an unavailable SSE with no REST shows the collecting state', () => {
   assert.match(forecastMessage(shown).headline, /Collecting trend data/)
 })
 
+test('an applied REST null clears a still-available SSE forecast', () => {
+  const sse = { ...base, available: true, at_minute: 300 }
+  assert.equal(selectForecast(sse, null, true), null)
+})
+
 test('selectForecast always returns a value, never undefined', () => {
   assert.equal(selectForecast(undefined, null), null)
 })

@@ -11,6 +11,7 @@ export default function ForecastCard() {
   const now = useNow()
   const [accuracy, setAccuracy] = useState(null)
   const [restForecast, setRestForecast] = useState(null)
+  const [restInvalidated, setRestInvalidated] = useState(false)
   // Bumped on invalidation so a REST request started before a location change
   // cannot land afterwards and resurrect the old place's forecast.
   const generation = useRef(0)
@@ -28,6 +29,7 @@ export default function ForecastCard() {
           // An explicit null current means the server has invalidated the
           // forecast (for example after a location change).
           setAccuracy(update.accuracy)
+          setRestInvalidated(update.current === null)
           setRestForecast(update.current)
         })
         .catch(() => { /* offline: keep the last known scores and forecast */ })
@@ -43,6 +45,7 @@ export default function ForecastCard() {
   // covers cards whose live forecast was already null.
   const invalidate = () => {
     generation.current += 1
+    setRestInvalidated(true)
     setRestForecast(null)
     setAccuracy(null)
   }
@@ -62,7 +65,7 @@ export default function ForecastCard() {
   // SSE normally supplies the newest forecast. REST is the fallback when the
   // stream is down or its forecast is unavailable; a newer *unavailable* SSE
   // result must not hide an older, usable REST result.
-  const shown = selectForecast(forecast, restForecast)
+  const shown = selectForecast(forecast, restForecast, restInvalidated)
   const message = forecastMessage(shown, accuracy)
   // A forecast restored from SQLite on restart is not necessarily current,
   // even when the SSE socket says live: the next reading may not have arrived.

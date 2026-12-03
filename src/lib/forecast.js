@@ -21,10 +21,10 @@ export function restForecastUpdate(issued, generation, data) {
   }
 }
 
-export function selectForecast(sse = null, rest = null) {
-  // An invalidated SSE value alone does not hide a REST forecast that arrived
-  // afterwards: any applied REST response is already generation-checked.
-  if (sse === null && !rest?.available) return null
+export function selectForecast(sse = null, rest = null, restInvalidated = false) {
+  // An explicitly applied REST null (or SSE null) invalidates the display even
+  // if the other side still carries an older usable forecast.
+  if (restInvalidated || (sse === null && !rest?.available)) return null
   const sseUsable = !!sse?.available
   return rest?.available && (!sseUsable || (rest.at_minute ?? 0) > (sse.at_minute ?? 0))
     ? rest

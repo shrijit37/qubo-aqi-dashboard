@@ -117,9 +117,19 @@ export function AuthProvider({ children }) {
     try {
       await logoutRequest()
     } catch (error) {
-      // A 401 means the session is already gone, so clearing locally is safe.
       // A network failure must not pretend the HttpOnly cookie was revoked.
       if (!(error instanceof AuthError)) throw error
+      // A 401 means this request was not authenticated. The legacy Basic flow
+      // can leave credentials cached by the browser for this origin, so the
+      // next request would silently sign the user back in after we clear local
+      // state. Surface that instead of claiming a successful sign-out.
+      if (error.status === 401) {
+        throw new AuthError(
+          'Saved browser sign-in details may still restore access. Remove this site’s saved password, then sign out again.',
+          error.status,
+          error.body,
+        )
+      }
     }
     clearAppCache()
     setState({

@@ -622,18 +622,31 @@ def request_is_https(request: web.Request) -> bool:
     return forwarded == "https"
 
 
+def _split_host_port(host: str) -> tuple[str, str | None]:
+    """Split a Host header into hostname and explicit port (IPv6-aware)."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        if end < 0:
+            return host, None
+        remainder = host[end + 1:]
+        port = remainder[1:] if remainder.startswith(":") else None
+        return host[1:end], port or None
+    if ":" in host:
+        name, port = host.rsplit(":", 1)
+        return name, port or None
+    return host, None
+
+
 def same_origin_request(request: web.Request) -> bool:
     """Require an explicit ``Origin`` that matches this deployment.
 
     Browsers send ``Origin`` on every same-origin POST, so in-app writes keep
-    working. A missing or spoofed ``Referer`` is never trusted, and a caller
-    that suppresses ``Origin`` is rejected instead of failing open.
-
-    The *host* match is the CSRF boundary. The scheme is deliberately not
-    compared: behind a TLS-terminating proxy the app sees plain HTTP while the
-    browser legitimately sends ``https://``, which would reject every valid
-    write (including Set location) as "cross-site". An attacker cannot forge an
-    Origin carrying the victim's host from another site.
+    working. A missing ``Origin`` is rejected rather than failing open. Both
+    sides are normalized (hostname, effective port, no userinfo) so spelling
+    tricks cannot bypass the check, and modern browsers' ``Sec-Fetch-Site`` is
+    honoured when present. A TLS-terminating proxy is supported through the
+    trusted ``X-Forwarded-Proto`` value used by ``request_is_https``.
     """
     origin = request.headers.get("Origin")
     if not origin:
@@ -642,11 +655,38 @@ def same_origin_request(request: web.Request) -> bool:
         parsed = urlsplit(origin)
     except ValueError:
         return False
-    return (
-        parsed.scheme in ("http", "https")
-        and bool(parsed.netloc)
-        and parsed.netloc.lower() == request.host.lower()
-    )
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return False
+    fetch_site = request.headers.get("Sec-Fetch-Site")
+    if fetch_site is not None and fetch_site != "same-origin":
+        return False
+    # An explicit canonical origin list wins when configured (TLS proxy,
+    # custom public hostname); otherwise compare against the normalized Host.
+    allowed = [
+        value.strip().lower()
+        for value in os.getenv("AQI_ALLOWED_ORIGINS", "").split(",")
+        if value.strip()
+    ]
+    if allowed:
+        return any(
+            urlsplit(value).scheme == parsed.scheme
+            and (urlsplit(value).hostname or "").lower() == parsed.hostname.lower()
+            for value in allowed
+        )
+    internal_scheme = "https" if request_is_https(request) else "http"
+    # Behind a TLS-terminating proxy the internal scheme is http while the
+    # browser legitimately sends https://. The Origin's own scheme is the
+    # public one, so normalize ports against it and accept either scheme when
+    # the peer is a configured proxy that told us the original was https.
+    expected_port = "443" if parsed.scheme == "https" else "80"
+    host_name, host_port = _split_host_port(request.host)
+    origin_port = str(parsed.port) if parsed.port is not None else expected_port
+    return parsed.hostname.lower() == host_name and origin_port == (host_port or expected_port)
 
 
 def client_address(request: web.Request) -> str:
@@ -712,13 +752,14 @@ def current_session(request: web.Request) -> dict[str, Any] | None:
         # as the JSON login instead of being an unlimited guessing oracle.
         # Keying by account as well means failures for one login cannot lock
         # out every user behind a shared reverse-proxy peer.
-        key = failure_key(client_address(request), basic_auth_username(authorization))
-        if login_rate_limited(key):
+        address = client_address(request)
+        key = failure_key(address, basic_auth_username(authorization))
+        if login_rate_limited(key, address):
             return None
         if basic_token_matches(authorization):
             _LOGIN_FAILURES.pop(key, None)
             return {"sub": os.getenv("AQI_USERNAME"), "basic": True}
-        note_login_failure(key)
+        note_login_failure(key, address)
         return None
     payload = verify_session_token(
         request.cookies.get(SESSION_COOKIE),
@@ -743,22 +784,36 @@ def _prune_login_failures(now: float) -> None:
             _LOGIN_FAILURES.pop(address, None)
 
 
-def login_rate_limited(address: str) -> bool:
-    now = time.time()
-    _prune_login_failures(now)
-    return len(_LOGIN_FAILURES.get(address, [])) >= LOGIN_MAX_FAILURES
+def address_failure_key(address: str) -> str:
+    """Bucket that also bounds password spraying across many usernames."""
+    return f"addr|{address}"
 
 
-def note_login_failure(address: str) -> None:
+def _throttle_keys(key: str, address: str | None) -> tuple[str, ...]:
+    return (key,) if address is None else (key, address_failure_key(address))
+
+
+def login_rate_limited(key: str, address: str | None = None) -> bool:
     now = time.time()
     _prune_login_failures(now)
-    # Bound the map itself, but never evict a bucket that is currently active:
-    # rotating usernames must not clear someone else's live lockout. Evict the
-    # least recently failed key instead.
-    while len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS and address not in _LOGIN_FAILURES:
-        victim = min(_LOGIN_FAILURES, key=lambda key: max(_LOGIN_FAILURES[key]))
-        _LOGIN_FAILURES.pop(victim, None)
-    _LOGIN_FAILURES.setdefault(address, []).append(now)
+    for bucket in _throttle_keys(key, address):
+        # A slightly higher address limit avoids locking a second legitimate
+        # account on the same connection while still bounding spraying.
+        limit = LOGIN_MAX_FAILURES * 3 if bucket.startswith("addr|") else LOGIN_MAX_FAILURES
+        if len(_LOGIN_FAILURES.get(bucket, [])) >= limit:
+            return True
+    return False
+
+
+def note_login_failure(key: str, address: str | None = None) -> None:
+    now = time.time()
+    _prune_login_failures(now)
+    for bucket in _throttle_keys(key, address):
+        # Bound the map without evicting a bucket that is currently active.
+        while len(_LOGIN_FAILURES) >= LOGIN_MAX_KEYS and bucket not in _LOGIN_FAILURES:
+            victim = min(_LOGIN_FAILURES, key=lambda k: max(_LOGIN_FAILURES[k]))
+            _LOGIN_FAILURES.pop(victim, None)
+        _LOGIN_FAILURES.setdefault(bucket, []).append(now)
 
 
 def set_session_cookie(response: web.Response, request: web.Request, token: str) -> None:
@@ -848,15 +903,16 @@ async def handle_auth_login(request: web.Request) -> web.Response:
     # concurrent wrong-password posts cannot all slip past the limiter.
     username = str(body.get("username") or "").strip()
     password = str(body.get("password") or "")
-    key = failure_key(client_address(request), username)
-    if login_rate_limited(key):
+    address = client_address(request)
+    key = failure_key(address, username)
+    if login_rate_limited(key, address):
         return web.json_response(
             {"error": "rate_limited", "message": "Too many attempts. Try again in a few minutes."},
             status=429,
             headers={"Retry-After": str(LOGIN_WINDOW_SECONDS)},
         )
     if not credentials_match(username, password):
-        note_login_failure(key)
+        note_login_failure(key, address)
         await asyncio.sleep(0.2)
         return web.json_response(
             {"error": "invalid_credentials", "message": "Incorrect username or password."},

@@ -18,6 +18,14 @@ const bypass = (request, url) => (
 
 const isAsset = (url) => url.pathname.startsWith('/assets/')
 const isImage = (url) => /\.(png|jpe?g|gif|webp|svg|ico)$/i.test(url.pathname)
+// Only known public shell files may enter Cache Storage. New private routes
+// must be opted in explicitly rather than picked up by a catch-all branch.
+const isShell = (url) => (
+  url.pathname === '/' ||
+  url.pathname === '/offline.html' ||
+  url.pathname === '/manifest.webmanifest' ||
+  isImage(url)
+)
 
 async function cacheFirst(request) {
   const cached = await caches.match(request)
@@ -115,11 +123,8 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  if (isImage(url)) {
+  if (isShell(url)) {
     event.respondWith(staleWhileRevalidate(request))
-    return
   }
-
-  // Manifest, offline page, and other same-origin shell files.
-  event.respondWith(staleWhileRevalidate(request))
+  // Everything else goes straight to the network and is never persisted.
 })

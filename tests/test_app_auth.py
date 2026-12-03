@@ -382,6 +382,42 @@ class AuthApiTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(good.status, 200)
 
+    async def test_password_spraying_across_usernames_is_throttled(self):
+        # Distinct usernames must not give unlimited guesses from one address.
+        # The address bucket allows 3x the per-account cap.
+        with patch("app.LOGIN_MAX_FAILURES", 2), patch("app.asyncio.sleep", new=AsyncMock()):
+            for index in range(6):
+                wrong = await self.client.post(
+                    "/api/auth/login",
+                    json={"username": f"user{index}", "password": "wrong"},
+                    headers={"Origin": self.origin, "X-Forwarded-For": "203.0.113.9"},
+                )
+                self.assertEqual(wrong.status, 401)
+            blocked = await self.client.post(
+                "/api/auth/login",
+                json={"username": "someone-else", "password": "wrong"},
+                headers={"Origin": self.origin, "X-Forwarded-For": "203.0.113.9"},
+            )
+            self.assertEqual(blocked.status, 429)
+
+    async def test_origin_with_userinfo_or_cross_site_fetch_is_rejected(self):
+        await self.client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "correct horse"},
+            headers={"Origin": self.origin},
+        )
+        parsed = urlsplit(self.origin)
+        for origin in (f"{parsed.scheme}://evil@{parsed.netloc}", f"{parsed.scheme}://{parsed.hostname}:443"):
+            response = await self.client.post(
+                "/api/location", json={"name": "elsewhere"}, headers={"Origin": origin},
+            )
+            self.assertEqual(response.status, 403)
+        cross_site = await self.client.post(
+            "/api/location", json={"name": "elsewhere"},
+            headers={"Origin": self.origin, "Sec-Fetch-Site": "cross-site"},
+        )
+        self.assertEqual(cross_site.status, 403)
+
     async def test_hashed_assets_are_immutable(self):
         response = await self.client.get("/assets/app.js")
         self.assertEqual(response.status, 200)

@@ -12,7 +12,10 @@ indoor-vs-outdoor insights.
 - Publishes `aqiRefresh` every 30 s so the purifier keeps reporting new samples
   (`aqiStatus` events carry `{"PM25": "205"}`).
 - Stores the latest sample for each UTC minute in `/data/aqi.sqlite3`. A REST
-  shadow refresh guarantees one row per minute even if MQTT is quiet.
+  shadow refresh records a minute row when it returns a changed value (or an
+  unchanged value inside the three-minute grace window); frozen repeats are
+  skipped and never make the feed look fresh. A watchdog forces an MQTT
+  reconnect after ten silent minutes (`freshness.py`).
 - Fetches outdoor PM2.5 / AQI from Open-Meteo (CAMS) for a GPS- or
   search-selected location, stored as exact coordinates in SQLite.
 - A single aiohttp service serves the built React app, all `/api/*` routes,
@@ -97,6 +100,101 @@ indoor-vs-outdoor insights.
   per-minute averages at every 5 minutes from 5 to 60 min; `/api/forecast`
   exposes the errors (including a distinct 15-minute count) and the
   improvement hit rate. It never controls the purifier.
+
+## Fan control and self-learning (default off)
+
+The shipping default is **read-only**: `AQI_CONTROL_ENABLED=0` and
+`AQI_CONTROL_DRY_RUN=1`. The policy loop still evaluates every minute in shadow
+mode and logs its recommendation, but no device command is sent unless both
+switches are explicitly enabled and the controller is switched to `auto`
+through the API. Manual API commands also require the master switch, fresh
+feed, connected MQTT and an online device; they are never queued while offline.
+
+- **Freshness / stale detection** (`freshness.py`): a valid MQTT PM2.5 event or
+  a *changed* REST shadow value within `AQI_STALE_AFTER_SECONDS` (default
+  180 s) proves the feed is fresh. An unchanged REST value inside the grace
+  window is stored as a low-quality fallback but does not extend freshness;
+  after the grace window it is skipped as `rest_value_unchanged`. `/healthz`
+  reports `fresh`, `stale`, `stale_reason` and `data_age_seconds`, and `ok`
+  requires MQTT connected **and** a fresh reading. The collector watchdog
+  restarts MQTT after `AQI_FEED_RESTART_SECONDS` (default 600 s) of silence.
+- **Controller and safety shield** (`control.py`): serialises UI and policy
+  commands with an `asyncio.Lock`; speeds 1–3 only; hard cap PM2.5 > 55 µg/m³
+  immediately forces speed 3 even above a lower `max_fan_speed` preference and
+  bypasses dwell; target default 40 with +5/−10 hysteresis; dwell ≥ 120 s;
+  cooldown 60 s; max 20 commands/hour; stale/MQTT down/offline/unknown device
+  state/fail-safe (3 consecutive command errors) hold instead of commanding;
+  auto never powers off and manual power-off requires `confirm: true`; a
+  manual fan change while `auto` is active wins for 30 min. Commands try REST
+  first, verify with `refresh()`, and fall back to MQTT
+  `publish_service_command` before logging an error. Each user/auto attempt
+  writes `control_log`; every minute also writes an `action='policy'` row
+  (shadow, dry-run, held or hold) with baseline/learned/recommended speeds and
+  predicted PM2.5.
+- **Online mass-balance learner** (`room_model.py`, `room-rls-v1`): pure
+  standard-library RLS with slow forgetting on
+  `C_{t+1} = C_t + a(C_out,t − C_t) − k_v C_t + s`, physically projected with
+  monotonic `k_1 ≤ k_2 ≤ k_3` and optimistic/pessimistic uncertainty bounds.
+  It learns only from valid minute transitions: `sample_count ≥ 3` on both
+  rows, gaps ≤ 2 min, same speed, device on, fresh feed, outdoor PM2.5 present,
+  and no command touching the starting minute. It is not ready (and the learned
+  policy is not selectable) until ≥ 60 updates **and** ≥ 15 per speed by
+  default. The rule baseline stays in shadow alongside it; `AQI_POLICY_VERSION`
+  is `rule-v1` by default, and `learned-v1` is only for shadow/canary after
+  validation. One POST switches back.
+- **Bounded exploration (opt-in)**: `AQI_EXPLORATION_ENABLED=1` drops to a
+  cycle speed (day default `(2, 3)`, night default `(1,)`)
+  only after a clean stable window
+  (default PM2.5 < 30 for 30 min) and aborts/restores the safety policy on
+  PM2.5 > 35, a rapid rise, or night floor breach. Exploratory rows are tagged
+  `readings.policy='exploration'` / `exploration=1`; exploration never runs in
+  dry-run/disabled/manual mode.
+- **Storage** (`control_store.py`): migrates existing databases in place,
+  adds `control_log` metadata columns (`policy`, `exploration`,
+  `recommended_speed`, `baseline_speed`, `learned_speed`, `predicted_pm25`),
+  Phase 0 reading columns (`aqi_state`, `occupancy`,
+  `filter_time_remaining`, `error_state`, `signal_strength`, `policy`,
+  `exploration`) and `telemetry(minute, payload, fetched_at)`. Telemetry keeps
+  only an allowlisted shadow subset and excludes Wi-Fi/IP/geofence
+  coordinates/account keys.
+- **Control API** (session or Basic auth, same-origin `Origin` required on
+  POST, `Content-Type: application/json`, 10 requests/min/IP → 429 with
+  `Retry-After`):
+
+  | Method | Route | Body / notes |
+  |---|---|---|
+  | GET | `/api/control` | config, device state, freshness, model/exploration state, last command |
+  | GET | `/api/control/log?hours=24&limit=500` | recent `control_log` rows |
+  | POST | `/api/control/fan` | `{ "speed": 1..3 }` |
+  | POST | `/api/control/mode` | `{ "mode": "auto" \| "manual" }` (controller mode, not device mode) |
+  | POST | `/api/control/target` | `{ "target_pm25": 20..100, "max_fan_speed"?: 1..3, "policy_version"?: "rule-v1"\|"learned-v1" }` |
+  | POST | `/api/control/policy` | `{ "policy_version": "rule-v1" \| "learned-v1" }` (one-command rollback) |
+  | POST | `/api/control/power` | `{ "on": bool, "confirm": true }` (off requires confirm; never auto) |
+
+  Validation errors return 400, safety/staleness/disabled rejections 409,
+  cooldown/hourly-rate rejections 429, device failures 502, dry-run/ok 200.
+  SSE clients receive `{ "type": "control", "data": ... }` after commands and
+  policy ticks.
+
+### Evaluation and rollout order
+
+`python scripts/evaluate_control.py --db test.sqlite3` or
+`--csv /tmp/prod_export.csv` runs a pure-stdlib day-split evaluation: it builds
+clean transitions, trains on earlier days, tests one-step and 15-minute
+prediction error against persistence, and replays rule vs learned
+recommendations on held-out days. On the current history it reports
+`insufficient_data`: valid transitions exist only at speeds 2/3 (speed 1 rows
+are all low-quality single-sample REST fallbacks), so the model is not ready
+and no causal policy claim is possible. Collect multi-speed exploration data
+before enabling `learned-v1`.
+
+Safe rollout: (1) deploy with control disabled/dry-run and verify
+`/healthz`, `/api/control`, `control_log` and `telemetry`; (2) enable
+`AQI_CONTROL_DRY_RUN=1` with `AQI_CONTROL_ENABLED=1` and watch shadow
+recommendations for 2–3 days; (3) enable manual controls; (4) enable rule auto;
+(5) after enough clean transitions at all speeds, opt into bounded
+exploration; (6) validate `learned-v1` in shadow first, then a 6-hour canary
+with rollback to `rule-v1`.
 
 ## Shadow forecast
 
@@ -249,6 +347,32 @@ image, so production needs only one container.
 | `APP_ENV` (build arg) | auto | Set to `staging` in the staging app's build configuration. Auto-detection only covers the `pwa-hardening` branch (`COOLIFY_BRANCH`/`GITHUB_REF_NAME`); every other branch defaults to `production` unless this is set explicitly |
 | `APP_COMMIT` (build arg) | — | Git SHA shown in the footer. In Coolify, enable **Advanced → Build → Source commit availability** so `SOURCE_COMMIT` is present during the build; Vite also accepts `GITHUB_SHA`/`APP_COMMIT` or local git metadata |
 | `LOG_LEVEL` | `INFO` | Logging level |
+| `AQI_CONTROL_ENABLED` | `0` | Master switch for control commands and live policy actuation; `0` keeps shadow logging only |
+| `AQI_CONTROL_DRY_RUN` | `1` | `1` logs recommendations/commands as `dry_run` and never calls the device |
+| `AQI_TARGET_PM25` | `40` | Default target (20–100), overridable via `/api/control/target` |
+| `AQI_MAX_FAN_SPEED` | `3` | Preferred ceiling 1–3 (hard cap > `AQI_HARD_CAP_PM25` still forces speed 3) |
+| `AQI_MIN_DWELL_SECONDS` | `120` | Minimum time between routine speed changes |
+| `AQI_COMMAND_COOLDOWN_SECONDS` | `60` | Minimum seconds between device commands |
+| `AQI_MAX_COMMANDS_PER_HOUR` | `20` | Hourly device command cap |
+| `AQI_MANUAL_OVERRIDE_SECONDS` | `1800` | Manual fan override duration in auto mode |
+| `AQI_STALE_AFTER_SECONDS` | `180` | Feed age above which the controller holds |
+| `AQI_FEED_RESTART_SECONDS` | `600` | MQTT silence that triggers a collector restart |
+| `AQI_HARD_CAP_PM25` | `55` | PM2.5 above this immediately forces speed 3 |
+| `AQI_SOURCE_RISE_PM25` | `15` | Indoor rise over 5 min that temporarily forces max speed |
+| `AQI_MAX_CONSECUTIVE_ERRORS` | `3` | Consecutive command failures that trigger fail-safe hold |
+| `AQI_EXPLORATION_ENABLED` | `0` | Opt-in bounded exploration blocks (requires live auto mode) |
+| `AQI_EXPLORATION_BLOCK_SECONDS` | `1800` | Exploration block duration |
+| `AQI_EXPLORATION_CLEAN_PM25` | `30` | Maximum PM2.5 to start exploration |
+| `AQI_EXPLORATION_STABLE_SECONDS` | `1800` | Required clean stable window before exploration starts |
+| `AQI_EXPLORATION_ABORT_PM25` | `35` | PM2.5 abort threshold for an active block |
+| `AQI_EXPLORATION_RISE_PM25` | `10` | 5-minute rise abort threshold for an active block |
+| `AQI_EXPLORATION_DAY_CYCLE` | `2,3` | Daytime exploration speed cycle |
+| `AQI_EXPLORATION_NIGHT_CYCLE` | `1` | Night-time exploration speed cycle |
+| `AQI_NIGHT_START_HOUR` / `AQI_NIGHT_END_HOUR` | `22` / `6` | Local night window for exploration and night floor |
+| `AQI_TZ_OFFSET_MINUTES` | `330` | Fixed offset used for night checks (IST default) |
+| `AQI_POLICY_VERSION` | `rule-v1` | `rule-v1` or `learned-v1` (learned requires ready model) |
+| `AQI_LEARNED_HORIZON_MINUTES` / `AQI_LEARNED_MARGIN` | `30` / `3` | Learned policy prediction horizon and safety margin |
+| `AQI_MODEL_MIN_UPDATES` / `AQI_MODEL_MIN_PER_SPEED` | `60` / `15` | Readiness thresholds for the online room model |
 
 Sign-out also closes any already-open `/api/stream` connection: the stream
 revalidates the session on each loop, so expiry or server-side revocation cannot
@@ -256,5 +380,7 @@ leave a live feed running after a user signs out on another device. The client
 handles the terminal `session_expired` event by ending the stream and showing
 the login screen, so cached readings are never presented as live afterwards.
 
-The dashboard is read-only; it never sends control commands to the purifier
-other than the harmless `aqiRefresh` sampling prompt.
+The dashboard remains read-only by default (`AQI_CONTROL_ENABLED=0`); it never
+sends control commands to the purifier other than the harmless `aqiRefresh`
+sampling prompt until control is explicitly enabled and configured with fresh
+data, connected MQTT and the dry-run switch turned off.

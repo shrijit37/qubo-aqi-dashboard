@@ -106,8 +106,58 @@ staging builds driven from any other non-`master` branch would otherwise be
 labeled `Production build` in the footer. The production application should
 not set this arg.
 
+Both applications run behind Coolify's TLS-terminating proxy, so each also
+needs a **runtime** environment variable `AQI_ALLOWED_ORIGINS` set to its exact
+public origin (`https://stage.aqi.shrijit.tech` for staging,
+`https://aqi.shrijit.tech` for production). Without it the service sees only
+the plain-HTTP internal request and rejects the browser's `https://` Origin as
+cross-site, so every login fails with `403 invalid_origin` even with valid
+credentials. `AQI_TRUSTED_PROXIES` (the proxy CIDR) is an alternative that also
+restores accurate client-IP rate limiting; never set either from an untrusted
+source. Changing these requires a restart or redeploy to take effect.
+
 Keep production and staging on distinct applications, databases, and storage
 volumes so staging experiments cannot write into production readings.
+
+### Fan control and learning settings
+
+The control/learning feature ships **off** and read-only when these runtime
+variables are unset:
+
+- `AQI_CONTROL_ENABLED=0` (master switch; `0` means the policy only logs shadow
+  recommendations and manual control POSTs are rejected).
+- `AQI_CONTROL_DRY_RUN=1` (logs `dry_run` and never calls the device even when
+  enabled).
+- `AQI_EXPLORATION_ENABLED=0` (keeps bounded exploration off until the rule
+  policy has collected clean multi-speed transitions).
+- `AQI_POLICY_VERSION=rule-v1` (rollback from `learned-v1` is one POST to
+  `/api/control/policy` or one runtime variable change plus restart).
+
+Leave production at the defaults while deploying. Database migration is
+automatic and idempotent on startup: `readings` gains the Phase 0 columns,
+`control_log` gains policy/learning columns, and `telemetry`/`control_log` are
+created if missing (existing `/data` volumes are preserved). Freshness defaults
+are `AQI_STALE_AFTER_SECONDS=180` and `AQI_FEED_RESTART_SECONDS=600`; monitor
+`/healthz` field `ok`/`fresh` (not just HTTP auth) because a frozen REST shadow
+can keep `/healthz` reachable while `fresh=false`. See `README.md` for every
+control environment variable, API route, status code and safety limit.
+
+Recommended rollout for staging first, then production on `master`:
+
+1. Deploy with `AQI_CONTROL_ENABLED=0`, `AQI_CONTROL_DRY_RUN=1`. Verify
+   `/healthz` shows `fresh=true`, `/api/control` returns device/freshness/policy
+   state, and `control_log`/`telemetry` rows accumulate each minute.
+2. Set `AQI_CONTROL_ENABLED=1`, keep `AQI_CONTROL_DRY_RUN=1`; inspect shadow
+   recommendations and `control_log` for 2–3 days.
+3. Set `AQI_CONTROL_DRY_RUN=0` only for manual control tests; switch controller
+   mode to `auto` explicitly with `POST /api/control/mode`.
+4. Enable rule auto; add `AQI_EXPLORATION_ENABLED=1` only after the dashboard
+   has logged enough clean data at all speeds (run
+   `python scripts/evaluate_control.py --db /data/aqi.sqlite3` to check model
+   readiness and held-out error honestly).
+5. Only after shadow/canary validation, switch `AQI_POLICY_VERSION=learned-v1`;
+   keep `/api/control/policy` rule-v1 rollback ready and auto-revert canary on
+   constraint or command-error breaches.
 
 ## Debugging a failed deployment
 

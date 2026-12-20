@@ -36,7 +36,10 @@ from qubopy.devices import QuboAirPurifier
 
 import forecast as forecast_model
 import night_air
+from control import Controller, read_device_state
+from control_store import CONTROL_SCHEMA, ControlStoreMixin
 from forecast_store import FORECAST_SCHEMA, ForecastStoreMixin
+from freshness import FreshnessTracker
 from aqi_auth import (
     SESSION_COOKIE,
     auth_enabled,
@@ -154,7 +157,7 @@ CREATE TABLE IF NOT EXISTS weather (
 );
 CREATE INDEX IF NOT EXISTS idx_weather_hour ON weather(hour);
 
-""" + FORECAST_SCHEMA
+""" + FORECAST_SCHEMA + CONTROL_SCHEMA
 
 
 def utc_iso(ts: float | None = None) -> str:
@@ -182,7 +185,7 @@ def parse_pm25(params: Any) -> int | None:
     return None
 
 
-class Store(ForecastStoreMixin):
+class Store(ControlStoreMixin, ForecastStoreMixin):
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path, timeout=10)
@@ -192,6 +195,7 @@ class Store(ForecastStoreMixin):
         self.conn.executescript(SCHEMA)
         self.conn.commit()
         self.ensure_forecast_columns()
+        self.ensure_control_columns()
 
     def close(self) -> None:
         self.conn.close()
@@ -213,8 +217,9 @@ class Store(ForecastStoreMixin):
             """
             INSERT INTO readings (
                 minute, recorded_at, pm25, avg_pm25, min_pm25, max_pm25,
-                sample_count, source, is_on, fan_speed, mode, child_lock, filter_life
-            ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+                sample_count, source, is_on, fan_speed, mode, child_lock, filter_life,
+                aqi_state, occupancy, filter_time_remaining, error_state, signal_strength
+            ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(minute) DO UPDATE SET
                 recorded_at = excluded.recorded_at,
                 pm25 = excluded.pm25,
@@ -228,12 +233,20 @@ class Store(ForecastStoreMixin):
                 fan_speed = COALESCE(excluded.fan_speed, readings.fan_speed),
                 mode = COALESCE(excluded.mode, readings.mode),
                 child_lock = COALESCE(excluded.child_lock, readings.child_lock),
-                filter_life = COALESCE(excluded.filter_life, readings.filter_life)
+                filter_life = COALESCE(excluded.filter_life, readings.filter_life),
+                aqi_state = COALESCE(excluded.aqi_state, readings.aqi_state),
+                occupancy = COALESCE(excluded.occupancy, readings.occupancy),
+                filter_time_remaining = COALESCE(excluded.filter_time_remaining, readings.filter_time_remaining),
+                error_state = COALESCE(excluded.error_state, readings.error_state),
+                signal_strength = COALESCE(excluded.signal_strength, readings.signal_strength)
             """,
             (
                 minute, utc_iso(ts), pm25, pm25, pm25, pm25, source,
                 self._flag(state.get("is_on")), state.get("fan_speed"), state.get("mode"),
                 self._flag(state.get("child_lock")), state.get("filter_life"),
+                state.get("aqi_state"), state.get("occupancy"),
+                state.get("filter_time_remaining"), state.get("error_state"),
+                state.get("signal_strength"),
             ),
         )
         self.conn.commit()
@@ -257,13 +270,20 @@ class Store(ForecastStoreMixin):
             UPDATE readings SET source = ?,
                 is_on = COALESCE(?, is_on), fan_speed = COALESCE(?, fan_speed),
                 mode = COALESCE(?, mode), child_lock = COALESCE(?, child_lock),
-                filter_life = COALESCE(?, filter_life)
+                filter_life = COALESCE(?, filter_life),
+                aqi_state = COALESCE(?, aqi_state), occupancy = COALESCE(?, occupancy),
+                filter_time_remaining = COALESCE(?, filter_time_remaining),
+                error_state = COALESCE(?, error_state),
+                signal_strength = COALESCE(?, signal_strength)
             WHERE minute = ?
             """,
             (
                 state.get("source", "rest"),
                 self._flag(state.get("is_on")), state.get("fan_speed"), state.get("mode"),
-                self._flag(state.get("child_lock")), state.get("filter_life"), minute_key(ts),
+                self._flag(state.get("child_lock")), state.get("filter_life"),
+                state.get("aqi_state"), state.get("occupancy"),
+                state.get("filter_time_remaining"), state.get("error_state"),
+                state.get("signal_strength"), minute_key(ts),
             ),
         )
         self.conn.commit()
@@ -464,10 +484,16 @@ class Hub:
         self.subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         # Shadow forecast: restored on restart, recomputed only on a new minute.
         self.forecast: dict[str, Any] | None = store.latest_forecast()
+        # A restart must not make a silent sensor look fresh.
+        self.freshness = FreshnessTracker(latest_row=store.latest())
+        self.controller: Any = None
         self.status: dict[str, Any] = {
             "mqtt": "connecting", "subscribed": False, "last_event_at": None,
             "last_refresh_at": None, "last_error": None, "started_at": utc_iso(),
         }
+
+    def freshness_status(self, now: float | None = None) -> dict[str, Any]:
+        return self.freshness.status(now)
 
     def publish(self, message: dict[str, Any]) -> None:
         for queue in list(self.subscribers):
@@ -497,6 +523,8 @@ class Hub:
 
     def add_reading(self, pm25: int, source: str, state: dict[str, Any]) -> dict[str, Any]:
         row = self.store.record(pm25, source, state)
+        if source == "mqtt":
+            self.freshness.note_mqtt(pm25)
         current = self.refresh_forecast(row["minute"])
         self.status["last_event_at"] = utc_iso()
         self.publish({
@@ -505,8 +533,8 @@ class Hub:
         })
         return row
 
-    def update_state(self, state: dict[str, Any]) -> None:
-        self.store.update_state(state)
+    def update_state(self, state: dict[str, Any], ts: float | None = None) -> None:
+        self.store.update_state(state, ts=ts)
         self.publish({"type": "state", "data": self.store.latest(), "status": self.snapshot()})
 
     def snapshot(self) -> dict[str, Any]:
@@ -517,16 +545,23 @@ class Hub:
             "location": self.store.location(),
             "outdoor_current": self.store.get_setting("outdoor_current"),
             "forecast": self.forecast,
+            "freshness": self.freshness.status(),
         }
 
     def health(self) -> dict[str, Any]:
+        freshness = self.freshness.status()
         return {
-            "ok": self.status["mqtt"] == "connected",
+            "ok": self.status["mqtt"] == "connected" and bool(freshness["fresh"]),
             "mqtt": self.status["mqtt"],
             "subscribed": self.status["subscribed"],
             "last_event_at": self.status["last_event_at"],
             "last_error": self.status["last_error"],
             "readings": self.store.summary(24)["total"],
+            "fresh": freshness["fresh"],
+            "stale": freshness["stale"],
+            "stale_reason": freshness["reason"],
+            "data_age_seconds": freshness["age_seconds"],
+            "stale_after_seconds": freshness["stale_after_seconds"],
         }
 
 
@@ -542,10 +577,7 @@ def make_auth() -> QuboAuth:
 
 
 def device_state(purifier: QuboAirPurifier) -> dict[str, Any]:
-    return {
-        "is_on": purifier.is_on, "fan_speed": purifier.fan_speed, "mode": purifier.mode,
-        "child_lock": purifier.is_child_lock_on, "filter_life": purifier.filter_life_percent,
-    }
+    return read_device_state(purifier)
 
 
 async def refresh_loop(hub: Hub, listener: QuboMqttListener, purifier: QuboAirPurifier, stop: asyncio.Event) -> None:
@@ -564,6 +596,25 @@ async def refresh_loop(hub: Hub, listener: QuboMqttListener, purifier: QuboAirPu
             pass
 
 
+def _record_rest_fallback(hub: Hub, purifier: QuboAirPurifier, source: str = "rest") -> dict[str, Any] | None:
+    """Record a shadow-poll sample only if it proves the feed is alive.
+
+    Returns the new reading row, or None when the value is a frozen repeat
+    outside the stale grace window (or no value is available).
+    """
+    pm25 = getattr(purifier, "pm25", None)
+    if pm25 is None:
+        return None
+    now = time.time()
+    if hub.store.has_minute(now):
+        return None
+    record, _fresh_signal, reason = hub.freshness.accept_rest(pm25, now)
+    if not record:
+        LOG.debug("Skipping frozen shadow PM2.5 (%s)", reason)
+        return None
+    return hub.add_reading(pm25, source, device_state(purifier))
+
+
 async def minute_loop(hub: Hub, purifier: QuboAirPurifier, stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
@@ -575,18 +626,70 @@ async def minute_loop(hub: Hub, purifier: QuboAirPurifier, stop: asyncio.Event) 
         try:
             await purifier.refresh()
             state = device_state(purifier)
-            pm25 = purifier.pm25
-            if pm25 is not None and not hub.store.has_minute():
-                hub.add_reading(pm25, "rest", state)
-            else:
+            try:
+                hub.store.save_telemetry(minute_key(), getattr(purifier, "reported_state", None))
+            except Exception:  # noqa: BLE001 - telemetry must not break sampling
+                LOG.warning("Could not persist shadow telemetry", exc_info=True)
+            if _record_rest_fallback(hub, purifier) is None:
                 hub.update_state(state)
         except Exception as exc:  # noqa: BLE001
             LOG.warning("Minute state refresh failed: %s", exc)
             hub.status["last_error"] = str(exc)
 
 
+async def watchdog_loop(
+    hub: Hub, started_at: float, stop: asyncio.Event, interval: float = 30.0
+) -> None:
+    """Force a collector reconnect when MQTT has gone silent for too long."""
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+            return
+        except TimeoutError:
+            pass
+        if hub.freshness.restart_due(started_at):
+            LOG.warning(
+                "MQTT silent for >= %ss; restarting collector",
+                hub.freshness.restart_after_seconds,
+            )
+            raise RuntimeError("mqtt_silent")
+
+
+async def _run_collector_tasks(
+    hub: Hub,
+    started_at: float,
+    listener: QuboMqttListener,
+    purifier: QuboAirPurifier,
+    stop: asyncio.Event,
+) -> None:
+    tasks = [
+        asyncio.create_task(refresh_loop(hub, listener, purifier, stop)),
+        asyncio.create_task(minute_loop(hub, purifier, stop)),
+        asyncio.create_task(watchdog_loop(hub, started_at, stop)),
+    ]
+    stop_wait = asyncio.create_task(stop.wait())
+    try:
+        done, _pending = await asyncio.wait(
+            [*tasks, stop_wait], return_when=asyncio.FIRST_COMPLETED
+        )
+        if stop.is_set():
+            return
+        for task in done:
+            if task is stop_wait:
+                continue
+            exc = task.exception()
+            if exc is not None:
+                raise exc
+        raise RuntimeError("collector loop stopped unexpectedly")
+    finally:
+        for task in [*tasks, stop_wait]:
+            task.cancel()
+        await asyncio.gather(*tasks, stop_wait, return_exceptions=True)
+
+
 async def run_collector(hub: Hub, stop: asyncio.Event) -> None:
     auth = make_auth()
+    controller = getattr(hub, "controller", None)
     async with QuboClient(auth) as client:
         devices = await client.get_all_devices()
         purifier = next((d for d in devices if isinstance(d, QuboAirPurifier) and d.device_id == DEVICE_UUID), None)
@@ -596,29 +699,40 @@ async def run_collector(hub: Hub, stop: asyncio.Event) -> None:
             raise RuntimeError("No Qubo air purifier found on this account")
         await purifier.refresh()
         LOG.info("Tracking %s (%s), unit=%s", purifier.name, purifier.device_id, purifier.unit_id)
-        initial = purifier.pm25
-        if initial is not None and not hub.store.has_minute():
-            hub.add_reading(initial, "startup", device_state(purifier))
+        try:
+            hub.store.save_telemetry(minute_key(), getattr(purifier, "reported_state", None))
+        except Exception:  # noqa: BLE001 - telemetry is best effort
+            LOG.warning("Could not persist startup telemetry", exc_info=True)
+        _record_rest_fallback(hub, purifier, source="startup")
 
         async def on_event(event: QuboMqttEvent) -> None:
             pm25 = parse_pm25(event.parameters) or parse_pm25(event.raw_payload)
-            if pm25 is not None:
-                hub.add_reading(pm25, "mqtt", {"source": "mqtt"})
+            if pm25 is None:
+                # The listener is alive even if this event had no PM2.5.
+                hub.freshness.note_mqtt(None)
+                return
+            state = device_state(purifier)
+            state["source"] = "mqtt"
+            hub.add_reading(pm25, "mqtt", state)
 
         listener = QuboMqttListener(
             client, unit_uuid=purifier.unit_id,
             on_auth_failure=lambda: hub.status.update({"mqtt": "auth_failed", "last_error": "MQTT credentials rejected"}),
         )
         listener.add_event_listener(on_event, device_uuid=purifier.device_id, service="aqiStatus")
-        async with listener:
-            subscribed = await listener.wait_subscribed(timeout=10)
-            hub.status.update({"mqtt": "connected", "subscribed": subscribed, "last_error": None})
-            LOG.info("MQTT connected (subscribed=%s)", subscribed)
-            await asyncio.gather(
-                refresh_loop(hub, listener, purifier, stop),
-                minute_loop(hub, purifier, stop),
-                stop.wait(),
-            )
+        if controller is not None:
+            controller.attach(purifier, listener)
+        try:
+            async with listener:
+                subscribed = await listener.wait_subscribed(timeout=10)
+                hub.status.update({"mqtt": "connected", "subscribed": subscribed, "last_error": None})
+                LOG.info("MQTT connected (subscribed=%s)", subscribed)
+                await _run_collector_tasks(
+                    hub, time.time(), listener, purifier, stop
+                )
+        finally:
+            if controller is not None:
+                controller.detach()
 
 
 async def supervisor(hub: Hub, stop: asyncio.Event) -> None:
@@ -640,6 +754,25 @@ async def supervisor(hub: Hub, stop: asyncio.Event) -> None:
         except TimeoutError:
             pass
         delay = min(delay * 2, 60)
+
+
+async def control_loop(controller: Controller, stop: asyncio.Event) -> None:
+    """Run the policy tick once per minute, a few seconds after the minute boundary."""
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(
+                stop.wait(), timeout=60 - (time.time() % 60) + 10.0
+            )
+        except TimeoutError:
+            pass
+        if stop.is_set():
+            break
+        try:
+            await controller.tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            LOG.exception("Policy tick failed")
 
 
 async def _refresh_cams(hub: Hub, session: web.ClientSession, loc: dict[str, Any]) -> None:
@@ -1332,6 +1465,176 @@ async def handle_forecast(request: web.Request) -> web.Response:
     })
 
 
+CONTROL_RATE_WINDOW_SECONDS = 60.0
+CONTROL_RATE_MAX = 10
+_CONTROL_CALLS: dict[str, list[float]] = {}
+_CONTROL_VALIDATION_ERRORS = frozenset({
+    "invalid_speed", "invalid_mode", "invalid_power", "invalid_action",
+    "invalid_target", "invalid_max_fan_speed", "invalid_policy_version",
+    "confirm_required", "auto_power_off_forbidden",
+})
+
+
+def control_rate_limited(address: str, now: float | None = None) -> bool:
+    at = time.time() if now is None else float(now)
+    cutoff = at - CONTROL_RATE_WINDOW_SECONDS
+    calls = [stamp for stamp in _CONTROL_CALLS.get(address, ()) if stamp > cutoff]
+    if len(calls) >= CONTROL_RATE_MAX:
+        _CONTROL_CALLS[address] = calls
+        return True
+    calls.append(at)
+    _CONTROL_CALLS[address] = calls
+    if len(_CONTROL_CALLS) > 4096:
+        stale = [
+            key for key, stamps in _CONTROL_CALLS.items()
+            if not stamps or stamps[-1] <= cutoff
+        ]
+        for key in stale[:2048]:
+            _CONTROL_CALLS.pop(key, None)
+    return False
+
+
+def reset_control_rate_limit() -> None:
+    _CONTROL_CALLS.clear()
+
+
+def control_result_response(result: dict[str, Any]) -> web.Response:
+    if result.get("ok"):
+        status = 200
+    else:
+        error = str(result.get("error") or "")
+        if error in ("cooldown", "rate_limit"):
+            status = 429
+        elif error in _CONTROL_VALIDATION_ERRORS:
+            status = 400
+        elif result.get("result") == "error":
+            status = 502
+        else:
+            status = 409
+    headers = {"Retry-After": str(int(CONTROL_RATE_WINDOW_SECONDS))} if status == 429 else None
+    return web.json_response(result, status=status, headers=headers)
+
+
+def _control_controller(request: web.Request) -> Controller | None:
+    hub = request.app.get("hub")
+    controller = getattr(hub, "controller", None) if hub is not None else None
+    return controller if isinstance(controller, Controller) or hasattr(controller, "snapshot") else None
+
+
+async def _control_post(request: web.Request) -> tuple[Any, dict[str, Any] | None, web.Response | None]:
+    if not same_origin_request(request):
+        return None, None, web.json_response(
+            {"ok": False, "result": "rejected", "error": "invalid_origin"},
+            status=403,
+        )
+    if control_rate_limited(client_address(request)):
+        return None, None, web.json_response(
+            {"ok": False, "result": "rejected", "error": "rate_limited"},
+            status=429,
+            headers={"Retry-After": str(int(CONTROL_RATE_WINDOW_SECONDS))},
+        )
+    try:
+        content_type = request.content_type
+    except ValueError:
+        content_type = ""
+    if content_type != "application/json":
+        return None, None, web.json_response(
+            {"ok": False, "result": "rejected", "error": "invalid_content_type"},
+            status=415,
+        )
+    try:
+        body = await request.json()
+    except (ValueError, json.JSONDecodeError):
+        return None, None, web.json_response(
+            {"ok": False, "result": "rejected", "error": "invalid_json"},
+            status=400,
+        )
+    if not isinstance(body, dict):
+        return None, None, web.json_response(
+            {"ok": False, "result": "rejected", "error": "invalid_json"},
+            status=400,
+        )
+    controller = _control_controller(request)
+    if controller is None:
+        return None, None, web.json_response(
+            {"ok": False, "result": "rejected", "error": "control_unavailable"},
+            status=503,
+        )
+    return controller, body, None
+
+
+async def handle_control_get(request: web.Request) -> web.Response:
+    controller = _control_controller(request)
+    if controller is None:
+        return web.json_response({"error": "control_unavailable"}, status=503)
+    return web.json_response(controller.snapshot())
+
+
+async def handle_control_log(request: web.Request) -> web.Response:
+    hub: Hub = request.app["hub"]
+    try:
+        hours = min(max(float(request.query.get("hours", "24")), 0.1), 720.0)
+        limit = min(max(int(request.query.get("limit", "500")), 1), 5000)
+        if not 0.1 <= hours <= 720.0:
+            raise web.HTTPBadRequest(reason="Invalid hours or limit")
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(reason="Invalid hours or limit")
+    rows = hub.store.recent_control_log(hours, limit)
+    return web.json_response({"hours": hours, "count": len(rows), "rows": rows})
+
+
+async def handle_control_fan(request: web.Request) -> web.Response:
+    controller, body, error = await _control_post(request)
+    if error is not None:
+        return error
+    result = await controller.command(
+        "fan", body.get("speed"), actor="user", reason="api_fan"
+    )
+    return control_result_response(result)
+
+
+async def handle_control_mode(request: web.Request) -> web.Response:
+    controller, body, error = await _control_post(request)
+    if error is not None:
+        return error
+    result = await controller.set_control_mode(body.get("mode"))
+    return control_result_response(result)
+
+
+async def handle_control_target(request: web.Request) -> web.Response:
+    controller, body, error = await _control_post(request)
+    if error is not None:
+        return error
+    result = await controller.set_target(
+        body.get("target_pm25"),
+        max_fan_speed=body.get("max_fan_speed"),
+        policy_version=body.get("policy_version"),
+    )
+    return control_result_response(result)
+
+
+async def handle_control_policy(request: web.Request) -> web.Response:
+    controller, body, error = await _control_post(request)
+    if error is not None:
+        return error
+    result = await controller.set_policy(body.get("policy_version"))
+    return control_result_response(result)
+
+
+async def handle_control_power(request: web.Request) -> web.Response:
+    controller, body, error = await _control_post(request)
+    if error is not None:
+        return error
+    result = await controller.command(
+        "power",
+        body.get("on"),
+        actor="user",
+        reason="api_power",
+        confirm=body.get("confirm") is True,
+    )
+    return control_result_response(result)
+
+
 async def handle_hypothesis(request: web.Request) -> web.Response:
     """Night Air Lab: timing evidence for the post-sunset infiltration theory."""
     hub: Hub = request.app["hub"]
@@ -1497,7 +1800,10 @@ def ensure_session_secret(store: Store) -> None:
 async def on_startup(app: web.Application) -> None:
     store = Store(DB_PATH)
     hub = Hub(store)
+    controller = Controller(hub, store)
+    hub.controller = controller
     app["hub"] = hub
+    app["controller"] = controller
     try:
         app["session_version"] = int(store.get_setting("session_version", 0) or 0)
     except (TypeError, ValueError):
@@ -1508,13 +1814,16 @@ async def on_startup(app: web.Application) -> None:
     app["outdoor_session"] = ClientSession(trust_env=True)
     app["collector"] = asyncio.create_task(supervisor(hub, stop))
     app["outdoor_task"] = asyncio.create_task(outdoor_loop(hub, app["outdoor_session"], stop))
+    app["control_task"] = asyncio.create_task(control_loop(controller, stop))
     LOG.info("Store ready at %s; dashboard on port %s", DB_PATH, PORT)
 
 
 async def on_cleanup(app: web.Application) -> None:
     app["stop"].set()
-    for key in ("collector", "outdoor_task"):
-        task: asyncio.Task[Any] = app[key]
+    for key in ("collector", "outdoor_task", "control_task"):
+        task: asyncio.Task[Any] | None = app.get(key)
+        if task is None:
+            continue
         task.cancel()
         try:
             await task
@@ -1539,6 +1848,13 @@ def build_app() -> web.Application:
     app.router.add_get("/api/outdoor", handle_outdoor)
     app.router.add_get("/api/insights", handle_insights_api)
     app.router.add_get("/api/forecast", handle_forecast)
+    app.router.add_get("/api/control", handle_control_get)
+    app.router.add_get("/api/control/log", handle_control_log)
+    app.router.add_post("/api/control/fan", handle_control_fan)
+    app.router.add_post("/api/control/mode", handle_control_mode)
+    app.router.add_post("/api/control/target", handle_control_target)
+    app.router.add_post("/api/control/policy", handle_control_policy)
+    app.router.add_post("/api/control/power", handle_control_power)
     app.router.add_get("/api/hypothesis", handle_hypothesis)
     app.router.add_get("/api/location", handle_location_get)
     app.router.add_post("/api/location", handle_location_post)

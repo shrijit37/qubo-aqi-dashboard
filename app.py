@@ -384,6 +384,7 @@ class Store(ControlStoreMixin, ForecastStoreMixin):
         # Only outdoor data is location-specific; the forecast is fitted and
         # scored from indoor readings, which this change does not touch.
         self.set_setting("outdoor_current", None)
+        self.set_setting("outdoor_wind", None)
         self.conn.commit()
         return loc
 
@@ -544,6 +545,7 @@ class Hub:
             "summary_24h": self.store.summary(24),
             "location": self.store.location(),
             "outdoor_current": self.store.get_setting("outdoor_current"),
+            "outdoor_wind": self.store.get_setting("outdoor_wind"),
             "forecast": self.forecast,
             "freshness": self.freshness.status(),
         }
@@ -834,6 +836,7 @@ async def fetch_weather(hub: Hub, session: web.ClientSession, loc: dict[str, Any
     params = {
         "latitude": loc["latitude"], "longitude": loc["longitude"],
         "hourly": "temperature_2m,relative_humidity_2m,pressure_msl,wind_speed_10m,wind_direction_10m",
+        "current": "wind_speed_10m,wind_direction_10m",
         "past_days": "7", "forecast_days": "1",
         "timeformat": "unixtime", "timezone": "UTC",
     }
@@ -857,6 +860,22 @@ async def fetch_weather(hub: Hub, session: web.ClientSession, loc: dict[str, Any
                 value("pressure_msl"), value("wind_speed_10m"), value("wind_direction_10m"),
             ))
         hub.store.upsert_weather_batch(rows)
+        current = data.get("current") or {}
+        wind_speed = current.get("wind_speed_10m")
+        wind_dir = current.get("wind_direction_10m")
+        if wind_dir is None and rows:
+            # Older responses without a `current` block: fall back to the
+            # hourly wind row covering the current hour.
+            now_hour = int(time.time()) // 3600 * 3600
+            for row in rows:
+                if row[0] == now_hour:
+                    wind_speed, wind_dir = row[4], row[5]
+                    break
+        if wind_speed is not None or wind_dir is not None:
+            hub.store.set_setting("outdoor_wind", {
+                "speed": wind_speed, "direction": wind_dir,
+                "time": current.get("time"), "fetched_at": utc_iso(),
+            })
         hub.status["weather_last_fetch"] = utc_iso()
         hub.status.pop("weather_error", None)
         return True
@@ -1433,6 +1452,7 @@ async def handle_outdoor(request: web.Request) -> web.Response:
     return web.json_response({
         "location": hub.store.location(),
         "current": hub.store.get_setting("outdoor_current"),
+        "wind": hub.store.get_setting("outdoor_wind"),
         "summary_24h": hub.store.outdoor_summary(24),
         "rows": hub.store.outdoor_history(hours),
         "last_fetch": hub.status.get("outdoor_last_fetch"),

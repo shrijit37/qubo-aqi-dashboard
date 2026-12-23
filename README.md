@@ -226,63 +226,40 @@ Re-score past data (dry run by default) with
 
 ## Deployment
 
-`master` drives production only; every other branch drives staging only. See
-`DEPLOY.md` for the full setup, workflow descriptions, required secrets, and a
-debugging checklist.
-
-### Production
+There is a **single** Coolify application (`aqi`) serving both
+`https://aqi.shrijit.tech` and `https://stage.aqi.shrijit.tech`. Both domains
+always track the latest `master` HEAD; there is no separate staging deployment
+or staging workflow. See `DEPLOY.md` for the full setup, workflow description,
+required secrets, and a debugging checklist.
 
 `.github/workflows/production.yml` runs on every push to `master` — including
-merges, which arrive as a push — and deploys the live application at that exact
-commit. Direct commits are covered by the same trigger. Staging is never
-touched by a `master` push.
+direct commits and merged pull requests — and on manual dispatch from `master`.
+It pins `git_branch=master` and `git_commit_sha`, then requests a deploy of the
+single application. Pushes to other branches do not deploy anything.
 
-### Staging
+In Coolify enable **Advanced → Build → Source commit availability** so
+`SOURCE_COMMIT` reaches the build; otherwise pass `APP_COMMIT` as a build arg.
+The footer reads `Production build · <commit>` on both domains.
 
-`stage.aqi.shrijit.tech` tracks the latest commit pushed to **any branch except
-`master`**. `.github/workflows/staging.yml` runs on every such push (and on
-manual dispatch with a branch input), repoints the staging application at that
-branch, pins the exact commit SHA, and triggers a deploy. Because GitHub reads
-the workflow from the pushed ref, this workflow must exist on every branch that
-should drive staging. `master` is explicitly excluded by both the trigger and a
-step-level guard, so production pushes and merges never move staging. The
-`concurrency` group cancels older queued or in-progress runs when a newer commit
-arrives.
-Keep production on its own application/database and staging on its own `/data`
-volume and credentials so staging experiments never write into production
-readings.
-
-The staging footer identifies the build from `APP_ENV`
-(`Staging build · <commit>`). **Set the build arg `APP_ENV=staging` on the
-staging application**: build-time branch auto-detection only recognizes
-`pwa-hardening`, so builds from other non-`master` branches would otherwise
-render as `Production build`. In Coolify enable **Advanced → Build → Source
-commit availability** so `SOURCE_COMMIT` reaches the build; otherwise pass
-`APP_COMMIT` as a build arg. Production builds say `Production build`.
-
-Configure these **repository secrets** for staging:
-
-| Secret | Value |
-|---|---|
-| `COOLIFY_TOKEN` | Coolify API token with deploy access to the staging app |
-| `COOLIFY_APP_UUID` | UUID of the staging application in Coolify |
+Set the runtime variable `AQI_ALLOWED_ORIGINS` to
+`https://aqi.shrijit.tech,https://stage.aqi.shrijit.tech` so logins work on
+both domains behind the TLS-terminating proxy. `stage.aqi.shrijit.tech` is a
+DNS-only record (Traefik terminates TLS there), while `aqi.shrijit.tech` stays
+proxied through Cloudflare.
 
 Production credentials belong to the protected `production` environment:
-define `COOLIFY_PROD_TOKEN` and `COOLIFY_PROD_APP_UUID` there. `production.yml`
-does not reference the staging secret names. Environment secrets take
-precedence over same-named repository secrets, so **delete any repository-level
-`COOLIFY_PROD_TOKEN` / `COOLIFY_PROD_APP_UUID`** — otherwise a missing
-environment secret could silently resolve to the repository copy. Restrict the
-environment to `master` with a deployment branch policy allowing only `master`.
-Required reviewers are optional: if you enable them, each `master` push waits
-for an approval before deploying. See `DEPLOY.md`.
+define `COOLIFY_PROD_TOKEN` and `COOLIFY_PROD_APP_UUID` there. Environment
+secrets take precedence over same-named repository secrets, so **delete any
+repository-level `COOLIFY_PROD_TOKEN` / `COOLIFY_PROD_APP_UUID`** — otherwise a
+missing environment secret could silently resolve to the repository copy.
+Restrict the environment to `master` with a deployment branch policy allowing
+only `master`. Required reviewers are optional: if you enable them, each
+`master` push waits for an approval before deploying.
 
-The deployment API base URL is pinned to a trusted HTTPS host in the workflows;
+The deployment API base URL is pinned to a trusted HTTPS host in the workflow;
 it is not a configurable variable, so the deploy token is never sent to a host
-chosen outside code review. Both workflows can also be run manually from the
-Actions tab; staging requires an explicit branch and refuses `master`. Staging
-uses its own `/data` volume and database, so it never writes into the
-production readings. See `DEPLOY.md` for the trust model around shared secrets.
+chosen outside code review. `Deploy production` can also be run manually from
+the Actions tab on `master`. See `DEPLOY.md` for the trust model.
 
 ## Manual verification checklist
 
@@ -344,7 +321,7 @@ image, so production needs only one container.
 | `AQI_TRUSTED_PROXIES` | — | Comma-separated CIDRs whose `X-Forwarded-For`/`X-Forwarded-Proto` may be trusted. List **every** proxy hop in front of the app (e.g. `172.18.0.0/16,10.0.0.0/8` when an internal proxy sits behind the edge); a hop that is not listed becomes the rate-limit key for all clients behind it. Private peers are **not** trusted implicitly; set this when behind a reverse proxy, especially when it terminates TLS |
 | `AQI_ALLOWED_ORIGINS` | — | Comma-separated canonical `scheme://host[:port]` origins accepted for cookie-authenticated writes when the public hostname differs from the internal `Host` header |
 | `AQI_COOKIE_INSECURE_LOCAL` | — | Set to `1` for plain-HTTP local development so the session cookie omits the `Secure` flag |
-| `APP_ENV` (build arg) | auto | Set to `staging` in the staging app's build configuration. Auto-detection only covers the `pwa-hardening` branch (`COOLIFY_BRANCH`/`GITHUB_REF_NAME`); every other branch defaults to `production` unless this is set explicitly |
+| `APP_ENV` (build arg) | auto | Build-time footer label (`pwa-hardening` auto-detects `staging`; `master` builds say `Production build`). Do not force `staging` on the single application serving both domains |
 | `APP_COMMIT` (build arg) | — | Git SHA shown in the footer. In Coolify, enable **Advanced → Build → Source commit availability** so `SOURCE_COMMIT` is present during the build; Vite also accepts `GITHUB_SHA`/`APP_COMMIT` or local git metadata |
 | `LOG_LEVEL` | `INFO` | Logging level |
 | `AQI_CONTROL_ENABLED` | `0` | Master switch for control commands and live policy actuation; `0` keeps shadow logging only |

@@ -157,6 +157,11 @@ const WHITE = [1, 1, 1];
 const BLACK = [0, 0, 0];
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+const numeric = value => {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+};
 const smooth = (edge0, edge1, value) => {
   const t = clamp((value - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
@@ -455,6 +460,15 @@ uniform vec3 uSpark;
 uniform vec3 uSparkGlow;
 uniform vec3 uHazeColor;
 uniform vec3 uEdgeColor;
+uniform float uOuter;
+uniform float uOuterMax;
+uniform float uOuterGlow;
+uniform vec2 uWind;
+uniform float uFlowTime;
+uniform vec3 uOuterRim;
+uniform vec3 uOuterHot;
+uniform vec3 uOuterMid;
+uniform vec3 uOuterDeep;
 uniform vec4 uHeat;
 uniform vec4 uHarmonics[8];
 uniform vec4 uRates[8];
@@ -513,6 +527,39 @@ void main() {
   col += uRimDeep * 0.18 * halo * topDim * uGlow * uBloom;
   col += uRim * 0.12 * bell(dr + R * 0.0383, R * 0.032) * uGlow * uBloom;
   col += uRim * 0.32 * bell(dr, max(R * 0.0117, uLine)) * uPresence * uUnfold;
+
+  // Outer region: outdoor AQI aura and wind-driven waves around the indoor orb.
+  if (uOuter > 0.001 && dr > 0.0 && r < uOuterMax) {
+    float span = max(uOuterMax - R, 1.0);
+    float t = clamp(dr / span, 0.0, 1.0);
+    float energy = uOuter * (0.55 + 0.45 * uOuterGlow);
+
+    float aura = pow(1.0 - t, 1.7);
+    col += mix(uOuterDeep, uOuterMid, 0.45) * aura * 0.34 * energy;
+    col += uOuterMid * 0.26 * bell(dr - R * 0.02, max(R * 0.055, uLine * 2.5)) * uOuter;
+    col += uOuterHot * 0.32 * bell(dr - R * 0.012, max(R * 0.007, uLine * 0.8)) * uOuter;
+
+    vec2 q = p / R;
+    vec2 dir = normalize(uWind + vec2(1e-4, 1e-4));
+    vec2 perp = vec2(-dir.y, dir.x);
+    float along = dot(q, dir);
+    float across = dot(q, perp);
+    float ft = uFlowTime;
+    float bend = 0.32 * sin(across * 3.1 + along * 1.4 - ft * 0.55)
+               + 0.16 * sin(across * 5.3 - along * 2.1 + ft * 0.8 + 1.7);
+    float phase = along * 4.4 - ft * 1.55 + bend;
+    float w1 = 0.5 + 0.5 * sin(phase * TAU);
+    float crest = pow(w1, 5.0);
+    float swell = pow(w1, 1.8) * 0.28;
+    float phase2 = along * 7.1 - ft * 2.35 + bend * 1.6 + 0.37;
+    float crest2 = pow(0.5 + 0.5 * sin(phase2 * TAU), 7.0);
+
+    float bandFade = smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.62, 1.0, t));
+    float stream = (crest * 0.7 + crest2 * 0.35 + swell) * bandFade;
+    col += (uOuterRim * 0.8 + uOuterHot * 0.35) * stream * energy;
+    col += uOuterDeep * swell * 0.2 * bandFade * energy;
+    hot += crest * bandFade * 0.18 * uOuter;
+  }
 
   float delta = mod(theta - uHeat.x + PI, TAU) - PI;
   float heat = uHeat.z * uHeat.y * exp(-delta * delta / 0.3);
@@ -806,6 +853,10 @@ void main() {
 const CrystalizedBall = ({
   preset = 'plasma',
   color,
+  outerColor = null,
+  outerGlow = 1,
+  windDir,
+  windSpeed,
   theme = 'dark',
   size = 0.7,
   strands,
@@ -840,12 +891,20 @@ const CrystalizedBall = ({
 
   const colors = useMemo(() => {
     const light = theme === 'light';
-    return { light, palette: buildPalette(parseColor(tint, [0.95, 0.36, 0.82]), light) };
-  }, [tint, theme]);
+    const hasOuter = outerColor !== null && outerColor !== undefined && outerColor !== '';
+    return {
+      light,
+      palette: buildPalette(parseColor(tint, [0.95, 0.36, 0.82]), light),
+      outerPalette: hasOuter ? buildPalette(parseColor(outerColor, [0.58, 0.64, 0.78]), light) : null
+    };
+  }, [tint, theme, outerColor]);
 
   useEffect(() => {
     settingsRef.current = {
       ...colors,
+      outerGlow: numeric(outerGlow) ?? 1,
+      windDir: numeric(windDir),
+      windSpeed: numeric(windSpeed),
       size,
       strands: pick(strands, 'strands'),
       crackle: pick(crackle, 'crackle'),
@@ -933,6 +992,15 @@ const CrystalizedBall = ({
       uSparkGlow: { value: [1, 1, 1] },
       uHazeColor: { value: [0, 0, 0] },
       uEdgeColor: { value: [0, 0, 0] },
+      uOuter: { value: 0 },
+      uOuterMax: { value: 1 },
+      uOuterGlow: { value: 1 },
+      uWind: { value: [0, 1] },
+      uFlowTime: { value: 0 },
+      uOuterRim: { value: [1, 1, 1] },
+      uOuterHot: { value: [1, 1, 1] },
+      uOuterMid: { value: [1, 1, 1] },
+      uOuterDeep: { value: [1, 1, 1] },
       uHeat: { value: [0, 0, 0, 0] },
       uHarmonics: { value: strandData.harmonics },
       uRates: { value: strandData.rates },
@@ -1131,6 +1199,9 @@ const CrystalizedBall = ({
     let dustTime = 0;
     let swayClock = 0;
     let introClock = 0;
+    let flowTime = 0;
+    let outerAmount = 0;
+    let windAngle = Math.PI / 2;
     let visible = true;
     let alive = true;
     let surge = 0;
@@ -1189,6 +1260,11 @@ const CrystalizedBall = ({
       const unfold = easeOut(smooth(0, 0.32, introClock));
       const charge = Math.sin(Math.PI * smooth(0.22, 0.78, introClock)) * 0.35;
       const radius = Math.max(8, (clamp(s.size, 0.1, 1.5) * Math.min(width, height)) / 2);
+      const windRad = ((s.windDir ?? 0) * Math.PI) / 180;
+      const windTargetX = s.windDir == null ? 0 : Math.sin(windRad);
+      const windTargetY = s.windDir == null ? 1 : Math.cos(windRad);
+      const windTargetAngle = Math.atan2(windTargetY, windTargetX);
+      const outerTarget = s.outerPalette ? 1 : 0;
 
       const strength = s.interactive && !reducedMotion ? clamp(s.hoverStrength, 0, 1) : 0;
       const px = pointer.x - width / 2;
@@ -1206,6 +1282,12 @@ const CrystalizedBall = ({
       const nearTarget = Math.exp(-Math.pow((reach - radius) / (radius * 0.45), 2));
       heat.near += (nearTarget - heat.near) * (1 - Math.exp(-dt / 0.15));
       surge *= Math.exp(-dt / 0.7);
+      outerAmount += (outerTarget - outerAmount) * (1 - Math.exp(-dt / 0.45));
+      const windEase = 1 - Math.exp(-dt / 0.7);
+      const windDelta = wrapAngle(windTargetAngle - windAngle);
+      windAngle = wrapAngle(windAngle + windDelta * windEase);
+      const windX = Math.cos(windAngle);
+      const windY = Math.sin(windAngle);
 
       const bx = px / radius;
       const by = py / radius;
@@ -1232,6 +1314,7 @@ const CrystalizedBall = ({
         const pace = 1 + surge * 0.6 + heat.power * heat.near * 0.3;
         const step = dt * Math.max(0, s.speed) * 2 * pace;
         rimTime += step;
+        flowTime += step * (0.65 + clamp((s.windSpeed ?? 0) / 30, 0, 1) * 0.7) * 0.7;
         dustTime += dt * Math.max(0, s.dustSpeed) * (1 + surge * 0.4);
         swayClock += dt * Math.max(0, s.dustSpeed);
         const crackleNow = clamp(s.crackle + surge * 0.5, 0, 1.5);
@@ -1294,6 +1377,17 @@ const CrystalizedBall = ({
       fieldUniforms.uSparkGlow.value = palette.sparkGlow;
       fieldUniforms.uHazeColor.value = palette.haze;
       fieldUniforms.uEdgeColor.value = palette.edge;
+      fieldUniforms.uOuter.value = outerAmount * presence;
+      fieldUniforms.uOuterMax.value = Math.max(radius + 8, Math.min(width, height) / 2 - 1);
+      fieldUniforms.uOuterGlow.value = clamp(s.outerGlow, 0, 2);
+      fieldUniforms.uWind.value = [windX, windY];
+      fieldUniforms.uFlowTime.value = flowTime;
+      if (s.outerPalette) {
+        fieldUniforms.uOuterRim.value = s.outerPalette.rim;
+        fieldUniforms.uOuterHot.value = s.outerPalette.rimHot;
+        fieldUniforms.uOuterMid.value = s.outerPalette.rimMid;
+        fieldUniforms.uOuterDeep.value = s.outerPalette.rimDeep;
+      }
       fieldUniforms.uHeat.value = [heat.angle, heat.near, heat.power * presence, 0];
 
       dustShared.uDustTime.value = dustTime;
@@ -1355,6 +1449,8 @@ const CrystalizedBall = ({
         Math.abs(target - heat.power) > 0.002 ||
         surge > 0.002 ||
         stirring > 0 ||
+        Math.abs(outerTarget - outerAmount) > 0.004 ||
+        Math.abs(windDelta) > 0.002 ||
         Math.abs(heat.velocity) > 0.01 ||
         Math.hypot(look.vx, look.vy, look.x - lookX, look.y - lookY) > 0.001;
       if (visible && (moving || introClock < 1 || settling)) raf = requestAnimationFrame(frame);

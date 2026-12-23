@@ -24,6 +24,7 @@ export function LiveProvider({ children }) {
   const [summary, setSummary] = useState(cached.current?.summary || null)
   const [location, setLocation] = useState(cached.current?.location || null)
   const [outdoorCurrent, setOutdoorCurrent] = useState(cached.current?.outdoorCurrent || null)
+  const [outdoorWind, setOutdoorWind] = useState(cached.current?.outdoorWind || null)
   const [forecast, setForecast] = useState(cached.current?.forecast || null)
   const [outdoorPulse, setOutdoorPulse] = useState(0)
   const [connection, setConnection] = useState(
@@ -66,6 +67,8 @@ export function LiveProvider({ children }) {
       const nextSummary = data.summary_24h || source.summary_24h
       const nextPlace = data.location || source.location
       const nextOutdoor = data.outdoor_current || source.outdoor_current
+      const hasWind = 'outdoor_wind' in data || 'outdoor_wind' in source
+      const nextWind = data.outdoor_wind !== undefined ? data.outdoor_wind : source.outdoor_wind
       // An explicit null (location change, unavailable snapshot) must clear
       // the cached forecast, not fall through to the previous value.
       const nextForecast = 'forecast' in data ? data.forecast : source.forecast
@@ -73,6 +76,10 @@ export function LiveProvider({ children }) {
       if (nextSummary) { setSummary(nextSummary); patch.summary = nextSummary }
       if (nextPlace) { setLocation(nextPlace); patch.location = nextPlace }
       if (nextOutdoor) { setOutdoorCurrent(nextOutdoor); patch.outdoorCurrent = nextOutdoor }
+      if (hasWind) {
+        setOutdoorWind(nextWind ?? null)
+        patch.outdoorWind = nextWind ?? null
+      }
       if (nextForecast !== undefined) { setForecast(nextForecast); patch.forecast = nextForecast }
     }
 
@@ -219,6 +226,7 @@ export function LiveProvider({ children }) {
       summary,
       location,
       outdoorCurrent,
+      outdoorWind,
       forecast,
       outdoorPulse,
       connection,
@@ -232,6 +240,7 @@ export function LiveProvider({ children }) {
       summary,
       location,
       outdoorCurrent,
+      outdoorWind,
       forecast,
       outdoorPulse,
       connection,

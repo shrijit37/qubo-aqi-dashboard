@@ -1,8 +1,9 @@
 name: Deploy production
 
 # master pushes — both direct commits and merged pull requests — deploy the
-# live application only. Staging is a separate Coolify app and is never touched
-# by this workflow.
+# single Coolify application serving aqi.shrijit.tech and
+# stage.aqi.shrijit.tech. Both domains therefore always track master's HEAD.
+# There is no separate staging deployment or staging workflow.
 on:
   push:
     branches:

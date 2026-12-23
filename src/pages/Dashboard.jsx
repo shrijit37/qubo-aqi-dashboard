@@ -21,7 +21,7 @@ const Icon = ({ children }) => (
 
 export default function Dashboard() {
   const {
-    status, latest: liveLatest, summary: liveSummary, outdoorCurrent,
+    status, latest: liveLatest, summary: liveSummary, outdoorCurrent, outdoorWind,
     connection, lastUpdated, subscribe,
   } = useLive()
   const now = useNow()
@@ -233,6 +233,7 @@ export default function Dashboard() {
           indoorPm25={pm}
           outdoorPm25={outdoorCurrent?.pm25 ?? null}
           outdoorAqi={outdoorCurrent?.us_aqi ?? null}
+          outdoorWind={outdoorWind}
         />
         <p className="hero-stage__note">{cat.note}</p>
         <div className="hero-stage__scale">
@@ -242,7 +243,7 @@ export default function Dashboard() {
                 ? `Cached reading from ${timeLabel(lastUpdated)} · ${ageLabel(lastUpdated, now)}`
                 : latest ? `Updated ${timeLabel(new Date(latest.recorded_at).getTime())}` : 'Waiting for data'}
             </span>
-            <span>Tap the orb for indoor / outdoor</span>
+            <span>Inner orb indoor · outer ring outdoor</span>
           </div>
           <div className="scale-track"><div className="marker" style={{ left: `${pct}%` }} /></div>
           <div className="scale-labels">

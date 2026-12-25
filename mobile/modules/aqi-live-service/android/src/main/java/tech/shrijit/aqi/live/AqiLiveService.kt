@@ -23,6 +23,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 /**
  * Ongoing foreground notification that polls the compact mobile snapshot every
@@ -61,6 +62,14 @@ class AqiLiveService : Service() {
     fun disable(context: Context) {
       saveConfig(context, """{"enabled":false}""")
       stop(context)
+    }
+
+    private fun stop(context: Context) {
+      try {
+        context.stopService(Intent(context, AqiLiveService::class.java))
+      } catch (_: Exception) {
+        // Service was already stopped.
+      }
     }
 
     fun start(context: Context, forceRefresh: Boolean = false) {

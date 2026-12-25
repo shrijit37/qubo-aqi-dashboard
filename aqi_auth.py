@@ -112,8 +112,13 @@ def create_session_token(
     ttl: int | None = None,
     secret: bytes | None = None,
     version: int = 0,
+    kind: str = "session",
 ) -> tuple[str, int]:
-    """Create ``(token, expires_at)`` for a user."""
+    """Create ``(token, expires_at)`` for a user.
+
+    ``kind`` separates browser cookie sessions from mobile bearer tokens;
+    revoking the session generation invalidates both.
+    """
     issued_at = time.time() if now is None else now
     lifetime = session_ttl_seconds() if ttl is None else ttl
     payload = {
@@ -121,6 +126,7 @@ def create_session_token(
         "iat": issued_at,
         "exp": issued_at + lifetime,
         "ver": int(version),
+        "kind": kind,
     }
     encoded = _b64encode(
         json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")

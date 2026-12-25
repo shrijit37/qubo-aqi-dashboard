@@ -1,0 +1,82 @@
+{
+  "expo": {
+    "name": "Qubo AQI",
+    "slug": "qubo-aqi-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "scheme": "quboaqi",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#08111f"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "tech.shrijit.aqi",
+      "infoPlist": {
+        "UIBackgroundModes": ["fetch", "remote-notification"]
+      }
+    },
+    "android": {
+      "package": "tech.shrijit.aqi",
+      "versionCode": 1,
+      "permissions": [
+        "POST_NOTIFICATIONS",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_DATA_SYNC",
+        "RECEIVE_BOOT_COMPLETED",
+        "WAKE_LOCK"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#08111f"
+      }
+    },
+    "plugins": [
+      "expo-background-task",
+      [
+        "expo-notifications",
+        {
+          "color": "#00e400",
+          "icon": "./assets/notification-icon.png",
+          "defaultChannel": "aqi_alerts"
+        }
+      ],
+      [
+        "expo-widgets",
+        {
+          "enableAndroid": true,
+          "enablePushNotifications": true,
+          "widgets": [
+            {
+              "name": "AqiWidget",
+              "displayName": "Air Quality",
+              "description": "Live indoor AQI, PM2.5, outdoor AQI and fan speed",
+              "ios": {
+                "supportedFamilies": [
+                  "systemSmall",
+                  "systemMedium",
+                  "accessoryCircular",
+                  "accessoryRectangular"
+                ]
+              },
+              "android": {
+                "targetCellWidth": 4,
+                "targetCellHeight": 2,
+                "minWidth": 180,
+                "minHeight": 110,
+                "resizeMode": "both"
+              }
+            }
+          ]
+        }
+      ]
+    ],
+    "extra": {
+      "apiBaseUrl": "https://aqi.shrijit.tech",
+      "easProjectId": ""
+    }
+  }
+}

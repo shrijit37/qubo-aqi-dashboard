@@ -36,6 +36,7 @@ from qubopy.devices import QuboAirPurifier
 
 import forecast as forecast_model
 import night_air
+import push as push_service
 from control import Controller, read_device_state
 from control_store import CONTROL_SCHEMA, ControlStoreMixin
 from forecast_store import FORECAST_SCHEMA, ForecastStoreMixin
@@ -157,7 +158,7 @@ CREATE TABLE IF NOT EXISTS weather (
 );
 CREATE INDEX IF NOT EXISTS idx_weather_hour ON weather(hour);
 
-""" + FORECAST_SCHEMA + CONTROL_SCHEMA
+""" + FORECAST_SCHEMA + CONTROL_SCHEMA + push_service.PUSH_SCHEMA
 
 
 def utc_iso(ts: float | None = None) -> str:
@@ -185,7 +186,7 @@ def parse_pm25(params: Any) -> int | None:
     return None
 
 
-class Store(ControlStoreMixin, ForecastStoreMixin):
+class Store(ControlStoreMixin, ForecastStoreMixin, push_service.PushStoreMixin):
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path, timeout=10)
@@ -1050,11 +1051,23 @@ def current_session(request: web.Request) -> dict[str, Any] | None:
             return {"sub": os.getenv("AQI_USERNAME"), "basic": True}
         note_login_failure(key, address)
         return None
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Bearer "):
+        payload = verify_session_token(
+            authorization[7:].strip(), min_version=session_version(request)
+        )
+        if (
+            payload
+            and payload.get("kind") == "mobile"
+            and payload.get("sub") == os.getenv("AQI_USERNAME")
+        ):
+            return payload
+        return None
     payload = verify_session_token(
         request.cookies.get(SESSION_COOKIE),
         min_version=session_version(request),
     )
-    if payload and payload.get("sub") == os.getenv("AQI_USERNAME"):
+    if payload and payload.get("sub") == os.getenv("AQI_USERNAME") and payload.get("kind") != "mobile":
         return payload
     return None
 
@@ -1101,11 +1114,24 @@ def session_active(request: web.Request) -> bool:
     authorization = request.headers.get("Authorization", "")
     if authorization.startswith("Basic "):
         return basic_token_matches(authorization)
+    if authorization.startswith("Bearer "):
+        payload = verify_session_token(
+            authorization[7:].strip(), min_version=session_version(request)
+        )
+        return bool(
+            payload
+            and payload.get("kind") == "mobile"
+            and payload.get("sub") == os.getenv("AQI_USERNAME")
+        )
     payload = verify_session_token(
         request.cookies.get(SESSION_COOKIE),
         min_version=session_version(request),
     )
-    return bool(payload and payload.get("sub") == os.getenv("AQI_USERNAME"))
+    return bool(
+        payload
+        and payload.get("sub") == os.getenv("AQI_USERNAME")
+        and payload.get("kind") != "mobile"
+    )
 
 def address_failure_key(address: str) -> str:
     """Bucket that also bounds password spraying across many usernames."""
@@ -1187,6 +1213,10 @@ async def auth_middleware(request: web.Request, handler: Any) -> web.StreamRespo
     if not auth_enabled():
         return await handler(request)
     path = request.path
+    # Mobile endpoints authenticate with their own signed bearer token; the
+    # browser cookie check does not apply to native clients.
+    if path.startswith("/api/mobile/"):
+        return await handler(request)
     if path.startswith("/api/auth/"):
         return await handler(request)
     # Public surface is an explicit allowlist: the SPA shell and its hashed
@@ -1785,6 +1815,210 @@ async def handle_health(request: web.Request) -> web.Response:
     return web.json_response(health, status=200 if health["readings"] > 0 else 503)
 
 
+# --------------------------------------------------------------------------- #
+# Native mobile API (bearer token, compact snapshot, Expo push registration)
+# --------------------------------------------------------------------------- #
+
+
+def mobile_auth(request: web.Request) -> dict[str, Any] | None:
+    """Authenticate a native client using a signed mobile bearer token.
+
+    Sign-out advances ``session_version``, which invalidates every issued mobile
+    token immediately, just as it does for browser cookie sessions.
+    """
+    if not auth_enabled():
+        return {"sub": None, "mobile": True}
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Bearer "):
+        payload = verify_session_token(
+            authorization[7:].strip(), min_version=session_version(request)
+        )
+        if (
+            payload
+            and payload.get("kind") == "mobile"
+            and payload.get("sub") == os.getenv("AQI_USERNAME")
+        ):
+            return payload
+        return None
+    if authorization.startswith("Basic "):
+        return current_session(request)
+    return None
+
+
+def require_mobile_auth(request: web.Request) -> tuple[dict[str, Any] | None, web.Response | None]:
+    session = mobile_auth(request)
+    if session is None:
+        return None, web.json_response(
+            {"error": "auth_required", "message": "Sign in again to continue."},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
+    # Native clients are not browsers; a missing Origin is expected. Explicitly
+    # reject a browser-style cross-site Origin so a mobile endpoint cannot be
+    # used as a CSRF target from a web page.
+    origin = request.headers.get("Origin")
+    if origin and not same_origin_request(request):
+        return None, web.json_response(
+            {"error": "invalid_origin", "message": "Cross-site requests are not allowed."},
+            status=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    return session, None
+
+
+async def _mobile_json_body(request: web.Request) -> dict[str, Any] | None:
+    try:
+        body = await request.json()
+    except (ValueError, json.JSONDecodeError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+async def handle_mobile_login(request: web.Request) -> web.Response:
+    if auth_enabled() and not same_origin_request(request):
+        return web.json_response(
+            {"error": "invalid_origin", "message": "Cross-site login is not allowed."},
+            status=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    if not auth_enabled():
+        return web.json_response({
+            "ok": True, "authenticated": True, "user": None,
+        })
+    body = await _mobile_json_body(request)
+    if body is None:
+        raise web.HTTPBadRequest(reason="Invalid JSON")
+    username = str(body.get("username") or "").strip()
+    password = str(body.get("password") or "")
+    address = client_address(request)
+    key = failure_key(address, username)
+    if login_rate_limited(key, address):
+        return web.json_response(
+            {"error": "rate_limited", "message": "Too many attempts. Try again in a few minutes."},
+            status=429,
+            headers={"Retry-After": str(LOGIN_WINDOW_SECONDS)},
+        )
+    if not credentials_match(username, password):
+        note_login_failure(key, address)
+        await asyncio.sleep(0.2)
+        return web.json_response(
+            {"error": "invalid_credentials", "message": "Incorrect username or password."},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
+    _LOGIN_FAILURES.pop(key, None)
+    token, expires_at = create_session_token(
+        username, version=session_version(request), kind="mobile"
+    )
+    return web.json_response({
+        "ok": True, "authenticated": True, "user": username,
+        "token": token, "expires_at": expires_at, "session_days": session_days(),
+    }, headers={"Cache-Control": "no-store"})
+
+
+async def handle_mobile_logout(request: web.Request) -> web.Response:
+    _session, error = require_mobile_auth(request)
+    if error is not None:
+        return error
+    if auth_enabled():
+        hub: Hub = request.app["hub"]
+        # session_version() reads through the store on every check, so advancing
+        # it here revokes all mobile bearer tokens immediately.
+        hub.store.increment_setting_int("session_version", 1)
+    return web.json_response({"ok": True, "authenticated": False})
+
+
+async def handle_mobile_snapshot(request: web.Request) -> web.Response:
+    _session, error = require_mobile_auth(request)
+    if error is not None:
+        return error
+    return web.json_response(
+        push_service.build_snapshot(request.app["hub"]),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _valid_push_token(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    token = value.strip()
+    if len(token) < 20 or len(token) > 256 or not token.startswith("ExponentPushToken["):
+        return None
+    return token
+
+
+async def handle_mobile_push_register(request: web.Request) -> web.Response:
+    _session, error = require_mobile_auth(request)
+    if error is not None:
+        return error
+    body = await _mobile_json_body(request)
+    token = _valid_push_token((body or {}).get("token"))
+    if token is None:
+        return web.json_response({"error": "invalid_token"}, status=400)
+    store: Store = request.app["hub"].store
+    if store.push_token_count() >= push_service.MAX_TOKENS and not store.conn.execute(
+        "SELECT 1 FROM push_tokens WHERE token = ?", (token,)
+    ).fetchone():
+        return web.json_response({"error": "token_limit_reached"}, status=429)
+    platform = str((body or {}).get("platform") or "android").lower()
+    if platform not in ("android", "ios"):
+        platform = "android"
+    count = store.register_push_token(
+        token,
+        platform=platform,
+        device_name=(body or {}).get("device_name"),
+        live_notification=(body or {}).get("live_notification") is True,
+        widget_enabled=(body or {}).get("widget_enabled") is True,
+    )
+    # A freshly registered device should not receive the current band as an
+    # immediate alert; start its baseline at the latest reading.
+    if store.get_setting("push_state") is None and request.app["hub"].store.latest():
+        snapshot = push_service.build_snapshot(request.app["hub"])
+        store.set_setting("push_state", {
+            "aqi": snapshot["aqi"], "band": snapshot["band"], "at": time.time()
+        })
+    return web.json_response({"ok": True, "tokens": count})
+
+
+async def handle_mobile_push_unregister(request: web.Request) -> web.Response:
+    _session, error = require_mobile_auth(request)
+    if error is not None:
+        return error
+    body = await _mobile_json_body(request)
+    token = _valid_push_token((body or {}).get("token") or request.query.get("token"))
+    if token is None:
+        return web.json_response({"error": "invalid_token"}, status=400)
+    count = request.app["hub"].store.unregister_push_token(token)
+    return web.json_response({"ok": True, "tokens": count})
+
+
+async def handle_mobile_push_status(request: web.Request) -> web.Response:
+    _session, error = require_mobile_auth(request)
+    if error is not None:
+        return error
+    store: Store = request.app["hub"].store
+    return web.json_response({
+        "thresholds": push_service.push_thresholds(store),
+        "cooldown_seconds": push_service.ALERT_COOLDOWN_SECONDS,
+        "refresh_interval_seconds": push_service.REFRESH_MIN_INTERVAL_SECONDS,
+        "registered_tokens": store.push_token_count(),
+    })
+
+
+async def handle_mobile_push_thresholds(request: web.Request) -> web.Response:
+    _session, error = require_mobile_auth(request)
+    if error is not None:
+        return error
+    body = await _mobile_json_body(request)
+    try:
+        values = push_service.set_push_thresholds(
+            request.app["hub"].store, (body or {}).get("thresholds")
+        )
+    except ValueError as exc:
+        return web.json_response({"error": "invalid_thresholds", "message": str(exc)}, status=400)
+    return web.json_response({"ok": True, "thresholds": values})
+
+
 def ensure_session_secret(store: Store) -> None:
     """Resolve a stable, high-entropy cookie signing key.
 
@@ -1835,12 +2069,15 @@ async def on_startup(app: web.Application) -> None:
     app["collector"] = asyncio.create_task(supervisor(hub, stop))
     app["outdoor_task"] = asyncio.create_task(outdoor_loop(hub, app["outdoor_session"], stop))
     app["control_task"] = asyncio.create_task(control_loop(controller, stop))
+    app["push_task"] = asyncio.create_task(
+        push_service.push_loop(hub, app["outdoor_session"], stop)
+    )
     LOG.info("Store ready at %s; dashboard on port %s", DB_PATH, PORT)
 
 
 async def on_cleanup(app: web.Application) -> None:
     app["stop"].set()
-    for key in ("collector", "outdoor_task", "control_task"):
+    for key in ("collector", "outdoor_task", "control_task", "push_task"):
         task: asyncio.Task[Any] | None = app.get(key)
         if task is None:
             continue
@@ -1881,6 +2118,13 @@ def build_app() -> web.Application:
     app.router.add_get("/api/geocode", handle_geocode)
     app.router.add_get("/api/export.csv", handle_export)
     app.router.add_get("/api/stream", handle_stream)
+    app.router.add_post("/api/mobile/login", handle_mobile_login)
+    app.router.add_post("/api/mobile/logout", handle_mobile_logout)
+    app.router.add_get("/api/mobile/snapshot", handle_mobile_snapshot)
+    app.router.add_post("/api/mobile/push-token", handle_mobile_push_register)
+    app.router.add_delete("/api/mobile/push-token", handle_mobile_push_unregister)
+    app.router.add_get("/api/mobile/push/status", handle_mobile_push_status)
+    app.router.add_post("/api/mobile/push/thresholds", handle_mobile_push_thresholds)
     app.router.add_get("/healthz", handle_health)
     app.router.add_get("/{tail:.*}", handle_spa)
     app.on_startup.append(on_startup)

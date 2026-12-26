@@ -101,6 +101,31 @@ indoor-vs-outdoor insights.
   exposes the errors (including a distinct 15-minute count) and the
   improvement hit rate. It never controls the purifier.
 
+## Mobile app (React Native / Expo)
+
+`mobile/` is a React Native app for the same dashboard with three mobile-only
+features:
+
+- **Push notifications** — server-sent Expo push alerts when indoor AQI crosses
+  configured thresholds or worsens into a new EPA band, with a local
+  notification fallback.
+- **Persistent live notification** — on Android, an ongoing foreground-service
+  notification showing live AQI, PM2.5, EPA category/colour, outdoor AQI, fan
+  speed/mode/filter life, forecast trend, location and data age (toggleable,
+  30 s–5 min refresh). On iOS, a Live Activity on the Lock Screen / Dynamic
+  Island, since iOS does not permit an always-on notification-bar entry.
+- **Home-screen widget** — Android (Jetpack Compose) and iOS (SwiftUI) widget
+  with AQI, PM2.5, outdoor AQI, fan status, trend and updated time.
+
+The backend serves small authenticated `/api/mobile/*` routes (signed mobile
+bearer tokens sharing the existing session signing key and revocation
+generation), a compact `/api/mobile/snapshot`, Expo push-token registration,
+and a push loop for threshold alerts and silent background-refresh pushes.
+Native sign-in sends `Origin` equal to the configured dashboard URL, so
+`AQI_ALLOWED_ORIGINS` must include it. Remote push tokens additionally require
+an EAS project ID (`extra.easProjectId` or `EXPO_PUBLIC_EAS_PROJECT_ID`).
+See `mobile/README.md` for setup and build instructions.
+
 ## Fan control and self-learning (default off)
 
 The shipping default is **read-only**: `AQI_CONTROL_ENABLED=0` and

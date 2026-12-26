@@ -34,7 +34,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py aqi_auth.py night_air.py forecast.py forecast_store.py \
-     freshness.py control.py control_store.py room_model.py ./
+     freshness.py control.py control_store.py room_model.py push.py ./
 COPY scripts/evaluate_control.py ./scripts/
 COPY --from=ui /ui/dist ./dist
 

@@ -21,6 +21,7 @@ import os
 import time
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, ClientTimeout
 
@@ -28,7 +29,40 @@ import forecast
 
 LOG = logging.getLogger("aqi")
 
-EXPO_PUSH_URL = os.getenv("AQI_EXPO_PUSH_URL", "https://exp.host/--/api/v2/push/send")
+DEFAULT_EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
+
+
+def _validated_expo_push_url(value: str | None) -> str:
+    """Only allow Expo's HTTPS push host, so the sender cannot be redirected.
+
+    A misconfigured or attacker-controlled ``AQI_EXPO_PUSH_URL`` must never
+    turn the server into an SSRF proxy. Unknown values fall back to the
+    official endpoint.
+    """
+    if not value:
+        return DEFAULT_EXPO_PUSH_URL
+    candidate = value.strip()
+    try:
+        parsed = urlsplit(candidate)
+        port = parsed.port
+    except ValueError:
+        port = None
+        parsed = None
+    if (
+        parsed is None
+        or parsed.scheme != "https"
+        or parsed.hostname != "exp.host"
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+        or not parsed.path.startswith("/--/api/v2/")
+    ):
+        LOG.warning("Ignoring invalid AQI_EXPO_PUSH_URL; using the official Expo endpoint")
+        return DEFAULT_EXPO_PUSH_URL
+    return candidate
+
+
+EXPO_PUSH_URL = _validated_expo_push_url(os.getenv("AQI_EXPO_PUSH_URL"))
 EXPO_PUSH_TIMEOUT_SECONDS = max(2.0, float(os.getenv("AQI_EXPO_PUSH_TIMEOUT", "10")))
 ALERT_COOLDOWN_SECONDS = max(60, int(os.getenv("AQI_PUSH_ALERT_COOLDOWN_SECONDS", "900")))
 REFRESH_MIN_INTERVAL_SECONDS = max(45, int(os.getenv("AQI_PUSH_REFRESH_INTERVAL_SECONDS", "60")))
@@ -283,9 +317,10 @@ async def send_expo_push(session: ClientSession, messages: list[dict[str, Any]])
     """POST a batch of Expo push messages and return the tickets."""
     if not messages:
         return []
+    push_url = _validated_expo_push_url(EXPO_PUSH_URL)
     try:
         async with session.post(
-            EXPO_PUSH_URL,
+            push_url,
             json=messages,
             timeout=ClientTimeout(total=EXPO_PUSH_TIMEOUT_SECONDS),
             headers={"Accept": "application/json", "Content-Type": "application/json"},

@@ -29,8 +29,16 @@ export function LoginScreen({ onSignedIn }: { onSignedIn: (session: Session) => 
       await saveSession(next)
       onSignedIn(next)
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (err instanceof ApiError && err.status === 401 && err.code === 'invalid_credentials') {
         setError('Incorrect username or password.')
+      } else if (err instanceof ApiError && err.status === 401) {
+        setError(
+          'Server rejected the sign-in request. This dashboard does not support the mobile app API yet, or its URL is wrong.',
+        )
+      } else if (err instanceof ApiError && err.status === 403) {
+        setError(
+          'This server URL is not allowed. Ask the admin to add it to AQI_ALLOWED_ORIGINS.',
+        )
       } else if (err instanceof ApiError && err.status === 429) {
         setError('Too many attempts — try again in a few minutes.')
       } else {

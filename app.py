@@ -1548,6 +1548,35 @@ def reset_control_rate_limit() -> None:
     _CONTROL_CALLS.clear()
 
 
+PUSH_TOKEN_RATE_WINDOW_SECONDS = 60.0
+PUSH_TOKEN_RATE_MAX = 20
+_PUSH_TOKEN_CALLS: dict[str, list[float]] = {}
+
+
+def push_token_rate_limited(address: str, now: float | None = None) -> bool:
+    """Bound push-token registration churn (e.g. filling MAX_TOKENS)."""
+    at = time.time() if now is None else float(now)
+    cutoff = at - PUSH_TOKEN_RATE_WINDOW_SECONDS
+    calls = [stamp for stamp in _PUSH_TOKEN_CALLS.get(address, ()) if stamp > cutoff]
+    if len(calls) >= PUSH_TOKEN_RATE_MAX:
+        _PUSH_TOKEN_CALLS[address] = calls
+        return True
+    calls.append(at)
+    _PUSH_TOKEN_CALLS[address] = calls
+    if len(_PUSH_TOKEN_CALLS) > 4096:
+        stale = [
+            key for key, stamps in _PUSH_TOKEN_CALLS.items()
+            if not stamps or stamps[-1] <= cutoff
+        ]
+        for key in stale[:2048]:
+            _PUSH_TOKEN_CALLS.pop(key, None)
+    return False
+
+
+def reset_push_token_rate_limit() -> None:
+    _PUSH_TOKEN_CALLS.clear()
+
+
 def control_result_response(result: dict[str, Any]) -> web.Response:
     if result.get("ok"):
         status = 200
@@ -1951,6 +1980,12 @@ async def handle_mobile_push_register(request: web.Request) -> web.Response:
     _session, error = require_mobile_auth(request)
     if error is not None:
         return error
+    if push_token_rate_limited(client_address(request)):
+        return web.json_response(
+            {"error": "rate_limited", "message": "Too many requests. Try again shortly."},
+            status=429,
+            headers={"Retry-After": str(int(PUSH_TOKEN_RATE_WINDOW_SECONDS))},
+        )
     body = await _mobile_json_body(request)
     token = _valid_push_token((body or {}).get("token"))
     if token is None:
@@ -1984,6 +2019,12 @@ async def handle_mobile_push_unregister(request: web.Request) -> web.Response:
     _session, error = require_mobile_auth(request)
     if error is not None:
         return error
+    if push_token_rate_limited(client_address(request)):
+        return web.json_response(
+            {"error": "rate_limited", "message": "Too many requests. Try again shortly."},
+            status=429,
+            headers={"Retry-After": str(int(PUSH_TOKEN_RATE_WINDOW_SECONDS))},
+        )
     body = await _mobile_json_body(request)
     token = _valid_push_token((body or {}).get("token") or request.query.get("token"))
     if token is None:

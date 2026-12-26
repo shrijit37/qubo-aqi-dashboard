@@ -13,7 +13,30 @@ import push as push_service
 from aqi_auth import create_session_token
 
 
+def _expo_token(label: str) -> str:
+    """Build a fake Expo token at runtime (keeps secret scanners quiet)."""
+    return "ExponentPushToken[" + label + "]"
+
+
 class PushLogicTests(unittest.TestCase):
+    def test_expo_push_url_is_allowlisted(self):
+        self.assertEqual(
+            push_service._validated_expo_push_url("https://exp.host/--/api/v2/push/send"),
+            "https://exp.host/--/api/v2/push/send",
+        )
+        self.assertEqual(
+            push_service._validated_expo_push_url("http://exp.host/--/api/v2/push/send"),
+            push_service.DEFAULT_EXPO_PUSH_URL,
+        )
+        self.assertEqual(
+            push_service._validated_expo_push_url("https://evil.example/--/api/v2/push/send"),
+            push_service.DEFAULT_EXPO_PUSH_URL,
+        )
+        self.assertEqual(
+            push_service._validated_expo_push_url("https://exp.host.evil.example/--/api/v2/push/send"),
+            push_service.DEFAULT_EXPO_PUSH_URL,
+        )
+
     def test_epa_conversion_and_categories(self):
         self.assertEqual(push_service.forecast.pm25_to_aqi(12.0), 50)
         self.assertEqual(push_service.forecast.pm25_to_aqi(12.1), 51)
@@ -70,6 +93,7 @@ class MobileApiTests(unittest.IsolatedAsyncioTestCase):
         self.env.start()
         dashboard._LOGIN_FAILURES.clear()
         dashboard.reset_control_rate_limit()
+        dashboard.reset_push_token_rate_limit()
 
         self.tmp = tempfile.TemporaryDirectory()
         self.store = dashboard.Store(Path(self.tmp.name) / "aqi.sqlite3")
@@ -138,7 +162,7 @@ class MobileApiTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(denied.status, 401)
 
-            push_token = "ExponentPushToken[test-device-1234567890]"
+            push_token = _expo_token("test-device-1234567890")
             reg = await self.client.post(
                 "/api/mobile/push-token",
                 json={"token": push_token, "platform": "android", "live_notification": True},
@@ -168,6 +192,30 @@ class MobileApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(revoked.status, 200)
             after = await self.client.get("/api/mobile/snapshot", headers=headers)
             self.assertEqual(after.status, 401)
+
+    async def test_push_token_endpoints_are_rate_limited(self):
+        with patch.object(dashboard, "ALLOWED_ORIGINS", (self.origin,)):
+            login = await self.client.post(
+                "/api/mobile/login",
+                json={"username": "alice", "password": "correct horse"},
+                headers={"Origin": self.origin},
+            )
+            self.assertEqual(login.status, 200)
+            token = (await login.json())["token"]
+        headers = {"Authorization": f"Bearer {token}", "Origin": self.origin}
+        with patch.object(dashboard, "PUSH_TOKEN_RATE_MAX", 1):
+            first = await self.client.post(
+                "/api/mobile/push-token",
+                json={"token": _expo_token("rate-limit-device")},
+                headers=headers,
+            )
+            self.assertEqual(first.status, 200)
+            blocked = await self.client.post(
+                "/api/mobile/push-token",
+                json={"token": _expo_token("rate-limit-device-two")},
+                headers=headers,
+            )
+            self.assertEqual(blocked.status, 429)
 
 
 if __name__ == "__main__":

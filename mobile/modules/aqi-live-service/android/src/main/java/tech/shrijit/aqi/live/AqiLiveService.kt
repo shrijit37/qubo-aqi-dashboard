@@ -185,10 +185,16 @@ class AqiLiveService : Service() {
     handler.postDelayed(runnable, delayMs)
   }
 
+  private fun validBearerToken(token: String): Boolean =
+    token.length in 16..4096 && token.none { it <= ' ' || it == '\r' || it == '\n' }
+
   private fun fetchSnapshot(cfg: JSONObject): JSONObject? {
     val baseUrl = cfg.optString("serverUrl", "").trimEnd('/')
     val token = cfg.optString("token", "")
-    if (baseUrl.isEmpty() || token.isEmpty()) return null
+    // Only forward a well-formed bearer token; never allow header injection
+    // from tampered shared preferences (CR/LF or spaces would split headers).
+    if (baseUrl.isEmpty() || token.isEmpty() || !validBearerToken(token)) return null
+    if (!baseUrl.startsWith("https://") && !baseUrl.startsWith("http://")) return null
     var connection: HttpURLConnection? = null
     return try {
       val url = URL("$baseUrl/api/mobile/snapshot")
@@ -212,6 +218,7 @@ class AqiLiveService : Service() {
     val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
       flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
+    // minSdk is 24, so FLAG_IMMUTABLE is always honored on supported devices.
     val contentPending = PendingIntent.getActivity(
       this, 0, launchIntent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
